@@ -19,7 +19,7 @@ from train_ena24 import fetch
 
 SOURCE = "https://storage.googleapis.com/public-datasets-lila"
 ROOT = Path("data/raw/nacti")
-WANTED = {"domestic cow": "cow", "wild boar": "wild boar", "domestic dog": "dog", "red fox": "fox", "horse": "horse", "empty": "empty"}
+WANTED = {"domestic cow": "cow", "wild boar": "wild boar", "domestic dog": "dog", "red fox": "fox", "horse": "horse", "empty": "empty", "wolf": "wolf"}
 
 
 def main(count):

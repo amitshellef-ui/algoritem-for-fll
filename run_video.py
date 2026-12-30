@@ -23,6 +23,11 @@ from predictor import MAX_DISTANCE, SECONDS, Predictor
 MODEL = "MDV6-mit-yolov9-c"  # MegaDetector V6, רישיון MIT. מזהה "חיה", לא את המין
 SPECIES_MODEL = "deepfaune-europe-v1-5"  # רישיון CC-BY-SA-4.0
 IGNORED = {"bird"}  # לא מתריעים עליהן
+# השמות של Deepfaune שקיימים בישראל, בטבע או כחיות משק ובית. תשובה אחרת (מוז, דוב, דביבון) נמחקת.
+# צבי לא קיים במודל, ולכן הוא יקבל שם של חיה דומה
+IN_ISRAEL = {"badger", "bird", "cat", "cow", "dog", "equid", "fallow deer", "fox", "genet", "goat", "golden jackal", "hedgehog",
+             "ibex", "lagomorph", "micromammal", "mongoose", "mustelid", "nutria", "otter", "porcupine", "roe deer", "sheep",
+             "wild boar", "wolf"}
 DECIDE_SECONDS = 0.6  # אחרי כמה זמן שרואים חיה כבר מותר להתריע עליה
 COLORS = {"IGNORED": (160, 160, 160), "SAFE": (0, 180, 0), "NEAR": (0, 200, 255), "APPROACHING": (0, 0, 255), "ON_ROAD": (255, 0, 255)}
 
@@ -97,8 +102,16 @@ class SpeciesVoter:
         return self.scores[i].most_common(1)[0][0] if self.scores.get(i) else ""
 
 
+def best_in_israel(answers):
+    """answers: [(שם, ביטחון)] מהסביר לפחות סביר. מחזיר את הראשון שקיים בישראל.
+
+    הביטחון נשאר כמו שהמודל נתן, כדי שתשובה שנבחרה במקום אחרת תשפיע פחות בהצבעה.
+    """
+    return next(((name, confidence) for name, confidence in answers if name in IN_ISRAEL), ("unknown", 0.0))
+
+
 def deepfaune():
-    """מחזיר פונקציה: תמונה גזורה של חיה -> (שם המין, ביטחון)."""
+    """מחזיר פונקציה: תמונה גזורה של חיה -> (שם המין, ביטחון). רק חיות שקיימות בישראל."""
     import sparrow_engine as spe
 
     ensure_model(SPECIES_MODEL)
@@ -106,8 +119,8 @@ def deepfaune():
 
     def classify(crop):
         cv2.imwrite(str(path), crop)
-        best = spe.classify(str(path), model=SPECIES_MODEL)[0].top1
-        return best.label, best.confidence
+        answers = spe.classify(str(path), model=SPECIES_MODEL)[0].classifications
+        return best_in_israel([(a.label, a.confidence) for a in answers])
 
     return classify
 
