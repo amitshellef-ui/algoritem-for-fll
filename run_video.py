@@ -1,0 +1,265 @@
+"""סרטון ממצלמה קבועה -> זיהוי חיה -> מעקב -> התראה לפני הכביש.
+
+python run_video.py grid video.mp4                 # תמונה עם רשת אחוזים, לסימון האזורים
+python run_video.py run video.mp4 --zones zones.json
+"""
+import argparse
+import csv
+import json
+import os
+import tempfile
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import cv2
+import numpy as np
+import supervision as sv
+from trackers import ByteTrackTracker, DIoU
+
+from alert_logic import ApproachDetector
+
+MODEL = "MDV6-mit-yolov9-c"  # MegaDetector V6, רישיון MIT. מזהה "חיה", לא את המין
+SPECIES_MODEL = "deepfaune-europe-v1-5"  # רישיון CC-BY-SA-4.0
+IGNORED = {"bird"}  # לא מתריעים עליהן
+COLORS = {"IGNORED": (160, 160, 160), "SAFE": (0, 180, 0), "NEAR": (0, 200, 255), "APPROACHING": (0, 0, 255), "ON_ROAD": (255, 0, 255)}
+
+
+def ensure_model(name):
+    """מוריד את המודל רק אם הוא עוד לא במחשב, כדי שהמערכת תעבוד גם בלי אינטרנט."""
+    import sparrow_engine as spe
+
+    folder = Path(os.environ.get("SPARROW_ENGINE_MODEL_DIR", Path.home() / ".sparrow-engine/models"))
+    if not (folder / name / "manifest.toml").exists():
+        spe.download_model(name)
+
+
+def megadetector(min_confidence=0.2):
+    """מחזיר פונקציה: תמונה -> [(x1, y1, x2, y2, ביטחון)] של חיות בלבד."""
+    import sparrow_engine as spe
+
+    ensure_model(MODEL)
+
+    def detect(frame):
+        height, width = frame.shape[:2]
+        result = spe.detect(frame, model=MODEL, threshold=min_confidence, channel_order="bgr")[0]
+        return [(*d.bbox.to_pixels(width, height), d.confidence)
+                for d in result.detections if d.label.lower() == "animal"]
+
+    return detect
+
+
+def tiled(detect, share=0.6, overlap=0.5):
+    """בודק את כל התמונה וגם 4 חלקים מוגדלים שלה, כדי למצוא חיות רחוקות וקטנות. איטי פי 5."""
+    def detect_tiles(frame):
+        height, width = frame.shape[:2]
+        h, w = int(height * share), int(width * share)
+        found = list(detect(frame))
+        for top in (0, height - h):
+            for left in (0, width - w):
+                for x1, y1, x2, y2, c in detect(frame[top:top + h, left:left + w].copy()):
+                    # מלבן שנוגע בקו החיתוך הוא כנראה חצי חיה. היא תופיע שלמה בחלק אחר או בתמונה המלאה
+                    cut = (left and x1 < 3) or (top and y1 < 3) or (not left and x2 > w - 3) or (not top and y2 > h - 3)
+                    if not cut:
+                        found.append((x1 + left, y1 + top, x2 + left, y2 + top, c))
+        if not found:
+            return []
+        # אותה חיה נמצאת כמה פעמים. משאירים את המלבן הבטוח ביותר
+        merged = sv.Detections(xyxy=np.array([d[:4] for d in found], dtype=np.float32),
+                               confidence=np.array([d[4] for d in found], dtype=np.float32),
+                               class_id=np.zeros(len(found), dtype=int)).with_nms(overlap, overlap_metric=sv.OverlapMetric.IOS)
+        return [(*map(float, box), float(c)) for box, c in zip(merged.xyxy, merged.confidence)]
+
+    return detect_tiles
+
+
+class SpeciesVoter:
+    """אומר איזו חיה זו. בודק כמה תמונות שונות של אותה חיה ומחליט לפי רוב, כי תמונה אחת יכולה להטעות."""
+
+    def __init__(self, classify, votes=5, every=5):
+        self.classify, self.votes, self.every = classify, votes, every
+        self.scores, self.seen, self.count = defaultdict(Counter), Counter(), Counter()
+
+    def update(self, frame, animals):
+        for i, (x1, y1, x2, y2) in animals.items():
+            self.seen[i] += 1
+            if self.count[i] >= self.votes or self.seen[i] % self.every != 1:
+                continue
+            crop = frame[max(0, int(y1)):int(y2), max(0, int(x1)):int(x2)]
+            if crop.size:
+                name, confidence = self.classify(crop)
+                self.scores[i][name] += confidence
+                self.count[i] += 1
+
+    def name(self, i):
+        return self.scores[i].most_common(1)[0][0] if self.scores.get(i) else ""
+
+
+def deepfaune():
+    """מחזיר פונקציה: תמונה גזורה של חיה -> (שם המין, ביטחון)."""
+    import sparrow_engine as spe
+
+    ensure_model(SPECIES_MODEL)
+    path = Path(tempfile.mkdtemp()) / "crop.jpg"
+
+    def classify(crop):
+        cv2.imwrite(str(path), crop)
+        best = spe.classify(str(path), model=SPECIES_MODEL)[0].top1
+        return best.label, best.confidence
+
+    return classify
+
+
+def load_zones(path, width, height):
+    """קורא את האזורים (באחוזים מהתמונה, 0 עד 100) וממיר לפיקסלים."""
+    zones = json.loads(Path(path).read_text(encoding="utf-8"))
+    return [[(x * width / 100, y * height / 100) for x, y in zones[name]] for name in ("road", "shoulder")]
+
+
+def make_tracker(fps):
+    # DIoU מתחשב גם במרחק בין המלבנים, ולכן לא מאבד חיה מהירה שהמלבנים שלה כבר לא חופפים
+    return ByteTrackTracker(frame_rate=fps, track_activation_threshold=0.3, high_conf_det_threshold=0.3,
+                            minimum_iou_threshold=-0.6, iou=DIoU())
+
+
+def summarize(tracks):
+    """tracks: {id: {"first_seen", "alert", "road"}} בשניות (None = לא קרה)."""
+    rows = []
+    for track_id, t in sorted(tracks.items()):
+        warned = t["alert"] is not None and (t["road"] is None or t["alert"] < t["road"])
+        if t["road"] == t["first_seen"]:
+            result = "started_on_road"  # כבר הייתה על הכביש כשהופיעה, אי אפשר היה להתריע קודם
+        elif t["road"] is not None:
+            result = "alerted_before_road" if warned else "missed"
+        else:
+            result = "alert_no_entry" if warned else "no_alert"
+        lead = round(t["road"] - t["alert"], 2) if result == "alerted_before_road" else ""
+        rows.append({"track_id": track_id, **t, "lead_seconds": lead, "result": result})
+    return rows
+
+
+def run(video, zones, detect, out_dir="out", fps=10, window_seconds=1.0, min_approach=None, classify=None):
+    capture = cv2.VideoCapture(str(video))
+    if not capture.isOpened():
+        raise SystemExit(f"לא הצלחתי לפתוח את הסרטון: {video}")
+    source_fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
+    step = max(1, round(source_fps / fps))  # מעבדים רק חלק מהפריימים, בקצב קבוע
+    fps = source_fps / step
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    writer = logic = None
+    tracker = make_tracker(fps)
+    species = SpeciesVoter(classify) if classify else None
+    tracks, processed, index, detect_time = {}, 0, -1, 0.0
+    while True:
+        ok, frame = capture.read()
+        if not ok:
+            break
+        index += 1
+        if index % step:
+            continue
+        height, width = frame.shape[:2]
+        if logic is None:
+            road, shoulder = load_zones(zones, width, height)
+            logic = ApproachDetector(road, shoulder, window=max(4, round(window_seconds * fps)),
+                                     min_approach=min_approach or height / 48,  # 10 פיקסלים בתמונה בגובה 480
+                                     max_gap=round(2 * fps))
+            writer = cv2.VideoWriter(str(out_dir / "result.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
+
+        start = time.perf_counter()
+        boxes = np.array(detect(frame), dtype=np.float32).reshape(-1, 5)
+        detect_time += time.perf_counter() - start
+        tracked = tracker.update(sv.Detections(xyxy=boxes[:, :4], confidence=boxes[:, 4],
+                                               class_id=np.zeros(len(boxes), dtype=int)))
+        animals = {int(i): box for i, box in zip(tracked.tracker_id, tracked.xyxy) if i >= 0}
+        # נקודת הרגליים: אמצע התחתית של המלבן
+        states = logic.update({i: ((b[0] + b[2]) / 2, b[3]) for i, b in animals.items()})
+
+        if species:
+            species.update(frame, animals)
+        names = {i: species.name(i) if species else "" for i in animals}
+
+        states = {i: "IGNORED" if names[i] in IGNORED else state for i, state in states.items()}
+
+        now = round(index / source_fps, 2)
+        for i, state in states.items():
+            t = tracks.setdefault(i, {"first_seen": now, "alert": None, "road": None})
+            if state == "APPROACHING" and t["alert"] is None:
+                t["alert"] = now
+            if state == "ON_ROAD" and t["road"] is None:
+                t["road"] = now
+        writer.write(draw(frame, road, shoulder, animals, states, names))
+        processed += 1
+
+    capture.release()
+    if writer is None:
+        raise SystemExit("אין פריימים בסרטון")
+    writer.release()
+
+    rows = [{"species": species.name(row["track_id"]) if species else "", **row} for row in summarize(tracks)]
+    with open(out_dir / "events.csv", "w", newline="", encoding="utf-8") as f:
+        table = csv.DictWriter(f, ["species", "track_id", "first_seen", "alert", "road", "lead_seconds", "result"])
+        table.writeheader()
+        table.writerows(rows)
+    return rows, {"frames": processed, "analysis_fps": round(fps, 1),
+                  "detector_fps": round(processed / max(detect_time, 1e-9), 1)}
+
+
+def draw(frame, road, shoulder, animals, states, names):
+    for polygon, color in ((shoulder, (0, 200, 255)), (road, (0, 0, 255))):
+        cv2.polylines(frame, [np.array(polygon, dtype=np.int32)], True, color, 2)
+    for i, box in animals.items():
+        x1, y1, x2, y2 = map(int, box)
+        cv2.rectangle(frame, (x1, y1), (x2, y2), COLORS[states[i]], 2)
+        cv2.putText(frame, f"#{i} {names[i]} {states[i]}", (x1, max(15, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, COLORS[states[i]], 2)
+    if {"APPROACHING", "ON_ROAD"} & set(states.values()):
+        cv2.rectangle(frame, (0, 0), (frame.shape[1], 34), (0, 0, 255), -1)
+        cv2.putText(frame, "ALERT: ANIMAL", (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+    return frame
+
+
+def grid(video, out="grid.jpg"):
+    """שומר את הפריים הראשון עם קווי אחוזים, כדי לקרוא ממנו את הנקודות ל-zones.json."""
+    ok, frame = cv2.VideoCapture(str(video)).read()
+    if not ok:
+        raise SystemExit(f"לא הצלחתי לפתוח את הסרטון: {video}")
+    height, width = frame.shape[:2]
+    scale = max(0.45, height / 1100)
+    for p in range(0, 100, 10):
+        x, y = width * p // 100, height * p // 100
+        cv2.line(frame, (x, 0), (x, height), (255, 255, 0), 1)
+        cv2.line(frame, (0, y), (width, y), (255, 255, 0), 1)
+        for text, place in ((f"x{p}", (x + 3, int(18 * scale) + 4)), (f"y{p}", (3, y - 4))):
+            if p:
+                cv2.putText(frame, text, place, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 4)
+                cv2.putText(frame, text, place, cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 0), 1)
+    cv2.imwrite(str(out), frame)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("grid").add_argument("video")
+    p = commands.add_parser("run")
+    p.add_argument("video")
+    p.add_argument("--zones", default="zones.json")
+    p.add_argument("--out", default="out")
+    p.add_argument("--fps", type=float, default=10, help="כמה פריימים בשנייה לבדוק")
+    p.add_argument("--window-seconds", type=float, default=1.0)
+    p.add_argument("--min-approach", type=float, help="פיקסלים (ברירת מחדל: גובה התמונה חלקי 48)")
+    p.add_argument("--tiles", action="store_true", help="מוצא גם חיות רחוקות וקטנות, אבל איטי פי 5")
+    p.add_argument("--no-species", action="store_true", help="בלי זיהוי המין (מהיר יותר)")
+    p.add_argument("--confidence", type=float, default=0.2)
+    args = parser.parse_args()
+    if args.command == "grid":
+        grid(args.video)
+        print("נשמר grid.jpg")
+    else:
+        detect = megadetector(args.confidence)
+        rows, speed = run(args.video, args.zones, tiled(detect) if args.tiles else detect, args.out,
+                          args.fps, args.window_seconds, args.min_approach,
+                          None if args.no_species else deepfaune())
+        for row in rows:
+            print(row)
+        print(speed)

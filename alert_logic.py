@@ -1,0 +1,73 @@
+"""לוגיקת ההתראה: האם חיה מתקרבת לכביש.
+
+לא תלוי בשום מודל זיהוי. מקבל לכל פריים: מזהה מעקב ונקודת הרגליים של החיה.
+קואורדינטות בפיקסלים.
+"""
+from collections import defaultdict, deque
+from math import hypot
+
+
+def inside(point, polygon):
+    """האם הנקודה בתוך הפוליגון (ray casting)."""
+    x, y = point
+    result = False
+    for (x1, y1), (x2, y2) in zip(polygon, polygon[1:] + polygon[:1]):
+        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+            result = not result
+    return result
+
+
+def distance_to_polygon(point, polygon):
+    """מרחק מהנקודה לקצה הקרוב של הפוליגון, 0 אם היא בתוכו."""
+    if inside(point, polygon):
+        return 0.0
+    px, py = point
+    best = float("inf")
+    for (x1, y1), (x2, y2) in zip(polygon, polygon[1:] + polygon[:1]):
+        dx, dy = x2 - x1, y2 - y1
+        length = dx * dx + dy * dy
+        t = 0.0 if length == 0 else max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / length))
+        best = min(best, hypot(px - x1 - t * dx, py - y1 - t * dy))
+    return best
+
+
+class ApproachDetector:
+    """מחזיר לכל חיה: SAFE, NEAR, APPROACHING (להתריע) או ON_ROAD (להתריע)."""
+
+    def __init__(self, road, shoulder, window=5, min_approach=10.0, max_gap=10):
+        self.road, self.shoulder = list(road), list(shoulder)
+        self.window = window              # כמה תצפיות משווים
+        self.min_approach = min_approach  # בכמה פיקסלים המרחק צריך לקטון (מסנן רעידות)
+        self.max_gap = max_gap            # אחרי כמה פריימים בלי החיה שוכחים אותה
+        self.history = defaultdict(lambda: deque(maxlen=window))
+        self.last_seen = {}
+        self.frame = 0
+
+    def update(self, animals):
+        """animals: {track_id: (x, y)} של הפריים הנוכחי."""
+        self.frame += 1
+        for track_id, seen in list(self.last_seen.items()):
+            if self.frame - seen > self.max_gap:
+                del self.last_seen[track_id], self.history[track_id]
+
+        states = {}
+        for track_id, point in animals.items():
+            self.last_seen[track_id] = self.frame
+            history = self.history[track_id]
+            history.append(distance_to_polygon(point, self.road))
+            if inside(point, self.road):
+                states[track_id] = "ON_ROAD"
+            elif not inside(point, self.shoulder):
+                states[track_id] = "SAFE"
+            elif len(history) == self.window and self._approaching(list(history)):
+                states[track_id] = "APPROACHING"
+            else:
+                states[track_id] = "NEAR"
+        return states
+
+    def _approaching(self, distances):
+        # השוואת ממוצע המחצית הראשונה לשנייה, כדי שקפיצה של פריים אחד לא תקבע
+        half = len(distances) // 2
+        old = sum(distances[:half]) / half
+        new = sum(distances[-half:]) / half
+        return old - new >= self.min_approach

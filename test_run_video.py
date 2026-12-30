@@ -1,0 +1,86 @@
+"""בדיקת כל השרשרת חוץ מ-MegaDetector: סרטון מצויר, זיהוי לפי צבע, מעקב אמיתי."""
+import tempfile
+import unittest
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from run_video import SpeciesVoter, run, tiled
+
+ZONES = Path(__file__).with_name("zones.json")  # בתמונה בגובה 480: כביש מ-y=398, שוליים מ-y=202
+FPS, SECONDS = 30, 5
+
+
+def find_brown(frame):
+    mask = cv2.inRange(frame, (20, 50, 100), (60, 100, 180))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    boxes = [cv2.boundingRect(c) for c in contours if cv2.contourArea(c) > 100]
+    return [(x, y, x + w, y + h, 0.9) for x, y, w, h in boxes]
+
+
+def simulate(*animals, blind=lambda n: False, find=find_brown, **options):
+    """animals: פונקציות שמקבלות זמן בשניות ומחזירות את נקודת הרגליים."""
+    with tempfile.TemporaryDirectory() as folder:
+        video = str(Path(folder) / "v.mp4")
+        writer = cv2.VideoWriter(video, cv2.VideoWriter_fourcc(*"mp4v"), FPS, (640, 480))
+        for n in range(FPS * SECONDS):
+            frame = np.full((480, 640, 3), (90, 140, 90), np.uint8)
+            for animal in animals:
+                x, y = map(int, animal(n / FPS))
+                cv2.rectangle(frame, (x - 25, y - 30), (x + 25, y), (40, 75, 140), -1)
+            writer.write(frame)
+        writer.release()
+        calls = iter(range(10 ** 6))
+        rows, _ = run(video, ZONES, lambda f: [] if blind(next(calls)) else find(f), Path(folder) / "out", **options)
+        return rows
+
+
+class PipelineTest(unittest.TestCase):
+    def one(self, *args, **kwargs):
+        rows = simulate(*args, **kwargs)
+        self.assertEqual(len(rows), 1, rows)
+        return rows[0]
+
+    def test_slow_walk_alerts_before_road(self):
+        row = self.one(lambda t: (300, 220 + 45 * t))
+        self.assertEqual(row["result"], "alerted_before_road")
+        self.assertGreater(row["lead_seconds"], 2)
+
+    def test_fast_run_alerts_before_road(self):
+        row = self.one(lambda t: (300, min(470, 60 + 200 * t)))
+        self.assertEqual(row["result"], "alerted_before_road")
+        self.assertGreater(row["lead_seconds"], 0.5)
+
+    def test_fast_sideways_keeps_one_id_and_no_alert(self):
+        self.assertEqual(self.one(lambda t: (40 + 110 * t, 300))["result"], "no_alert")
+
+    def test_walking_away_no_alert(self):
+        self.assertEqual(self.one(lambda t: (300, 380 - 40 * t))["result"], "no_alert")
+
+    def test_short_detection_gap_keeps_same_animal(self):
+        row = self.one(lambda t: (300, 220 + 45 * t), blind=lambda n: 10 <= n < 15)
+        self.assertEqual(row["result"], "alerted_before_road")
+
+    def test_two_animals_only_one_alerts(self):
+        rows = simulate(lambda t: (150, 220 + 45 * t), lambda t: (480, 300))
+        self.assertEqual(sorted(r["result"] for r in rows), ["alerted_before_road", "no_alert"])
+
+    def test_tiles_find_each_animal_once(self):
+        row = self.one(lambda t: (300, 220 + 45 * t), find=tiled(find_brown))
+        self.assertEqual(row["result"], "alerted_before_road")
+
+    def test_birds_do_not_alert(self):
+        row = self.one(lambda t: (300, 220 + 45 * t), classify=lambda crop: ("bird", 0.9))
+        self.assertEqual((row["species"], row["result"]), ("bird", "no_alert"))
+
+    def test_species_by_majority(self):
+        answers = iter([("fox", 0.9), ("cat", 0.5), ("fox", 0.8)] + [("cat", 1.0)] * 50)
+        voter = SpeciesVoter(lambda crop: next(answers), votes=3, every=5)
+        for _ in range(40):
+            voter.update(np.zeros((50, 50, 3), np.uint8), {7: (5, 5, 20, 20)})
+        self.assertEqual((voter.name(7), voter.count[7], voter.name(8)), ("fox", 3, ""))
+
+
+if __name__ == "__main__":
+    unittest.main()
