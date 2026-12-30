@@ -90,6 +90,8 @@ class PipelineTest(unittest.TestCase):
     def test_only_animals_from_israel(self):
         self.assertEqual(best_in_israel([("moose", 0.6), ("roe deer", 0.3), ("cow", 0.1)]), ("roe deer", 0.3))
         self.assertEqual(best_in_israel([("fox", 0.9), ("moose", 0.1)]), ("fox", 0.9))
+        self.assertEqual(best_in_israel([("moose", 0.5), ("bird", 0.3), ("cow", 0.2)]), ("cow", 0.2))
+        self.assertEqual(best_in_israel([("bird", 0.5), ("moose", 0.3)]), ("bird", 0.5))
         self.assertEqual(best_in_israel([("moose", 0.9), ("bear", 0.1)]), ("unknown", 0.0))
         self.assertLessEqual({"dog", "wild boar", "golden jackal", "fox", "cow", "equid"}, IN_ISRAEL)
 

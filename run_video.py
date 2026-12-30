@@ -105,9 +105,12 @@ class SpeciesVoter:
 def best_in_israel(answers):
     """answers: [(שם, ביטחון)] מהסביר לפחות סביר. מחזיר את הראשון שקיים בישראל.
 
+    אם התשובה הראשונה נמחקה (למשל מוז), לא עוברים ל"ציפור": על ציפור לא מתריעים, וזו כנראה חיה גדולה.
     הביטחון נשאר כמו שהמודל נתן, כדי שתשובה שנבחרה במקום אחרת תשפיע פחות בהצבעה.
     """
-    return next(((name, confidence) for name, confidence in answers if name in IN_ISRAEL), ("unknown", 0.0))
+    if answers and answers[0][0] in IN_ISRAEL:
+        return answers[0]
+    return next(((name, confidence) for name, confidence in answers if name in IN_ISRAEL - IGNORED), ("unknown", 0.0))
 
 
 def deepfaune():
