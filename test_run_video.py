@@ -1,4 +1,5 @@
 """בדיקת כל השרשרת חוץ מ-MegaDetector: סרטון מצויר, זיהוי לפי צבע, מעקב אמיתי."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,6 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from background import learn, without_background
 from run_video import IN_ISRAEL, SpeciesVoter, best_in_israel, brightened, new_species_name, run, species_name, tiled, without_blur
 
 ZONES = Path(__file__).with_name("zones.json")  # בתמונה בגובה 480: כביש מ-y=398, שוליים מ-y=202
@@ -118,6 +120,17 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual([name(1, 0, 0), name(0, 1, 0), name(0, 0, 1)], ["camel", None, "gazelle"])
         model["weights"] = model["weights"] / 1000  # לא בטוח
         self.assertEqual(new_species_name(np.array([0, 0, 1.0]), model, sure=0.5), None)
+
+    def test_learns_tree_but_not_animal_that_stands(self):
+        tree, deer = (10, 10, 30, 50, 0.5), (60, 60, 90, 95, 0.9)
+        self.assertEqual(learn([[[tree, deer]] * 5] * 3), [tree[:4]])
+        self.assertEqual(learn([[[tree]] * 50, []]), [])  # רק יום אחד: אולי זו חיה שעמדה הרבה זמן
+        with tempfile.TemporaryDirectory() as folder:
+            zones = Path(folder) / "zones.json"
+            zones.write_text(json.dumps({"ignore": [tree[:4]]}))
+            found = [tree, (10, 10, 30, 50, 0.9), (20, 20, 60, 50, 0.4)]
+            detect = without_background(lambda frame: found, zones)
+            self.assertEqual(detect(np.zeros((100, 100, 3), np.uint8)), found[1:])
 
     def test_crow_that_looks_like_cow_waits(self):
         frame, box = np.zeros((50, 50, 3), np.uint8), {1: (0, 0, 20, 20)}

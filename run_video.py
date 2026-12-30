@@ -18,6 +18,7 @@ import supervision as sv
 from trackers import ByteTrackTracker, DIoU
 
 from alert_logic import ApproachDetector
+from background import without_background
 from predictor import MAX_DISTANCE, SECONDS, Predictor
 
 MODEL = "MDV6-mit-yolov9-c"  # MegaDetector V6, רישיון MIT. מזהה "חיה", לא את המין
@@ -391,7 +392,8 @@ if __name__ == "__main__":
         detect = without_blur(megadetector(args.confidence))
         if args.night:
             detect = brightened(detect)
-        rows, speed = run(args.video, args.zones, tiled(detect) if args.tiles else detect, args.out,
+        detect = without_background(tiled(detect) if args.tiles else detect, args.zones)
+        rows, speed = run(args.video, args.zones, detect, args.out,
                           args.fps, args.window_seconds, args.min_approach,
                           None if args.no_species else deepfaune(), not args.simple_rule)
         for row in rows:
