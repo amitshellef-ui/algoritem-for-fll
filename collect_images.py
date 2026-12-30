@@ -1,6 +1,7 @@
 """אוסף תמונות שהמערכת זיהתה נכון: גם מצאה את החיה וגם קראה לה בשם הנכון.
 
 python collect_images.py ena24                   # תמונות ENA24, אחרי train_ena24.py prepare
+python collect_images.py nacti                   # פרה, חזיר בר ועוד, אחרי fetch_nacti.py
 python collect_images.py videos out/scan/foxes fox   # תמונה אחת מכל מעקב, אחרי scan_videos.py
 
 התמונות נשמרות ב-out/correct/<חיה>/, וכל הבדיקות (גם הטעויות) ב-out/correct/<מקור>.csv.
@@ -58,6 +59,24 @@ def from_ena24(detect, classify):
         yield row["animal"], path, label, round(confidence, 2), "correct" if good else "wrong_name"
 
 
+def from_nacti(detect, classify):
+    """ב-NACTI אין מלבנים, ולכן בודקים רק את הזיהוי הבטוח ביותר בתמונה. בתמונה ריקה כל זיהוי הוא טעות."""
+    names = {"horse": "equid"}
+    with open("data/raw/nacti/manifest.csv", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    for row in rows:
+        animal, frame = row["animal"], cv2.imread(row["path"])
+        best = max(detect(frame), key=lambda d: d[4], default=None)
+        if best is None:
+            yield animal, row["path"], "", "", "correct" if animal == "empty" else "not_found"
+            continue
+        label, confidence = classify(crop(frame, best[:4]))
+        good = label == names.get(animal, animal)
+        if good:
+            save(frame, best[:4], OUT / animal.replace(" ", "_"), f"nacti_{Path(row['path']).stem}", f"{label} {confidence:.0%}")
+        yield animal, row["path"], label, round(confidence, 2), "false_detection" if animal == "empty" else "correct" if good else "wrong_name"
+
+
 def from_videos(folder, animal, classify):
     from analyze_scan import track
 
@@ -90,10 +109,13 @@ def from_videos(folder, animal, classify):
 
 if __name__ == "__main__":
     source = sys.argv[1]
-    rows = from_ena24(megadetector(), deepfaune()) if source == "ena24" else from_videos(*sys.argv[2:4], deepfaune())
+    if source == "videos":
+        rows = from_videos(*sys.argv[2:4], deepfaune())
+    else:
+        rows = {"ena24": from_ena24, "nacti": from_nacti}[source](megadetector(), deepfaune())
     OUT.mkdir(parents=True, exist_ok=True)
     totals = defaultdict(Counter)
-    name = source if source == "ena24" else Path(sys.argv[2]).name
+    name = Path(sys.argv[2]).name if source == "videos" else source
     with open(OUT / f"{name}.csv", "w", newline="", encoding="utf-8") as f:
         table = csv.writer(f)
         table.writerow(["animal", "image", "answer", "confidence", "result"])
