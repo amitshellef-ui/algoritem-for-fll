@@ -55,6 +55,15 @@ class PipelineTest(unittest.TestCase):
     def test_fast_sideways_keeps_one_id_and_no_alert(self):
         self.assertEqual(self.one(lambda t: (40 + 110 * t, 300))["result"], "no_alert")
 
+    def test_very_slow_walk_alerts_before_road(self):
+        # 20 פיקסלים בשנייה (4% מגובה התמונה). הכלל הפשוט מתקשה כאן
+        row = self.one(lambda t: (300, 330 + 20 * t))
+        self.assertEqual(row["result"], "alerted_before_road")
+
+    def test_simple_rule_still_works(self):
+        row = self.one(lambda t: (300, 220 + 45 * t), predict=False)
+        self.assertEqual(row["result"], "alerted_before_road")
+
     def test_walking_away_no_alert(self):
         self.assertEqual(self.one(lambda t: (300, 380 - 40 * t))["result"], "no_alert")
 

@@ -34,25 +34,27 @@ def distance_to_polygon(point, polygon):
 class ApproachDetector:
     """מחזיר לכל חיה: SAFE, NEAR, APPROACHING (להתריע) או ON_ROAD (להתריע)."""
 
-    def __init__(self, road, shoulder, window=5, min_approach=10.0, max_gap=10, min_points=None):
+    def __init__(self, road, shoulder, window=5, min_approach=10.0, max_gap=10, min_points=None, risk=None):
         self.road, self.shoulder = list(road), list(shoulder)
         self.window = window              # כמה פריימים אחורה מסתכלים
         self.min_points = min_points or window  # כמה תצפיות צריך כדי להחליט. פחות = התראה מוקדמת יותר
         self.min_approach = min_approach  # בכמה פיקסלים המרחק צריך לקטון (מסנן רעידות)
         self.max_gap = max_gap            # אחרי כמה פריימים בלי החיה שוכחים אותה
+        # פונקציה שמחזירה אם החיה עומדת להיכנס לכביש: risk([(פריים, מרחק)], גובה החיה). בלעדיה משתמשים בכלל הפשוט
+        self.risk = risk
         self.history = defaultdict(deque)  # לכל חיה: (מספר פריים, מרחק מהכביש)
         self.last_seen = {}
         self.frame = 0
 
     def update(self, animals):
-        """animals: {track_id: (x, y)} של הפריים הנוכחי."""
+        """animals: {track_id: (x, y)} או (x, y, גובה החיה), של הפריים הנוכחי."""
         self.frame += 1
         for track_id, seen in list(self.last_seen.items()):
             if self.frame - seen > self.max_gap:
                 del self.last_seen[track_id], self.history[track_id]
 
         states = {}
-        for track_id, point in animals.items():
+        for track_id, (*point, size) in ((i, (*p, 0) if len(p) == 2 else p) for i, p in animals.items()):
             self.last_seen[track_id] = self.frame
             history = self.history[track_id]
             history.append((self.frame, distance_to_polygon(point, self.road)))
@@ -62,7 +64,7 @@ class ApproachDetector:
                 states[track_id] = "ON_ROAD"
             elif not inside(point, self.shoulder):
                 states[track_id] = "SAFE"
-            elif len(history) >= self.min_points and self._approaching([d for _, d in history]):
+            elif self.risk(list(history), size) if self.risk else len(history) >= self.min_points and self._approaching([d for _, d in history]):
                 states[track_id] = "APPROACHING"
             else:
                 states[track_id] = "NEAR"

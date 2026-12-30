@@ -18,6 +18,7 @@ import supervision as sv
 from trackers import ByteTrackTracker, DIoU
 
 from alert_logic import ApproachDetector
+from predictor import MAX_DISTANCE, SECONDS, Predictor
 
 MODEL = "MDV6-mit-yolov9-c"  # MegaDetector V6, רישיון MIT. מזהה "חיה", לא את המין
 SPECIES_MODEL = "deepfaune-europe-v1-5"  # רישיון CC-BY-SA-4.0
@@ -130,6 +131,17 @@ def make_logic(road, shoulder, height, fps, window_seconds=1.0, min_approach=Non
                             max_gap=round(2 * fps))
 
 
+def make_predictor_logic(road, shoulder, height, fps):
+    """כמו make_logic, אבל מחליט לפי החיזוי של predictor.py."""
+    predictor = Predictor()
+
+    def risk(history, size):
+        times, distances = [n / fps for n, _ in history], [d / height for _, d in history]
+        return distances[-1] <= MAX_DISTANCE and predictor.alert(times, distances, size / height)
+
+    return ApproachDetector(road, shoulder, window=round(SECONDS * fps), max_gap=round(2 * fps), risk=risk)
+
+
 def make_tracker(fps):
     # DIoU מתחשב גם במרחק בין המלבנים, ולכן לא מאבד חיה מהירה שהמלבנים שלה כבר לא חופפים
     return ByteTrackTracker(frame_rate=fps, track_activation_threshold=0.3, high_conf_det_threshold=0.3,
@@ -152,7 +164,7 @@ def summarize(tracks):
     return rows
 
 
-def run(video, zones, detect, out_dir="out", fps=10, window_seconds=1.0, min_approach=None, classify=None):
+def run(video, zones, detect, out_dir="out", fps=10, window_seconds=1.0, min_approach=None, classify=None, predict=True):
     capture = cv2.VideoCapture(str(video))
     if not capture.isOpened():
         raise SystemExit(f"לא הצלחתי לפתוח את הסרטון: {video}")
@@ -176,7 +188,8 @@ def run(video, zones, detect, out_dir="out", fps=10, window_seconds=1.0, min_app
         height, width = frame.shape[:2]
         if logic is None:
             road, shoulder = load_zones(zones, width, height)
-            logic = make_logic(road, shoulder, height, fps, window_seconds, min_approach)
+            logic = (make_predictor_logic(road, shoulder, height, fps) if predict
+                     else make_logic(road, shoulder, height, fps, window_seconds, min_approach))
             writer = cv2.VideoWriter(str(out_dir / "result.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
 
         start = time.perf_counter()
@@ -186,7 +199,7 @@ def run(video, zones, detect, out_dir="out", fps=10, window_seconds=1.0, min_app
                                                class_id=np.zeros(len(boxes), dtype=int)))
         animals = {int(i): box for i, box in zip(tracked.tracker_id, tracked.xyxy) if i >= 0}
         # נקודת הרגליים: אמצע התחתית של המלבן
-        states = logic.update({i: ((b[0] + b[2]) / 2, b[3]) for i, b in animals.items()})
+        states = logic.update({i: ((b[0] + b[2]) / 2, b[3], b[3] - b[1]) for i, b in animals.items()})
 
         if species:
             species.update(frame, animals)
@@ -260,6 +273,7 @@ if __name__ == "__main__":
     p.add_argument("--fps", type=float, default=10, help="כמה פריימים בשנייה לבדוק")
     p.add_argument("--window-seconds", type=float, default=1.0)
     p.add_argument("--min-approach", type=float, help="פיקסלים (ברירת מחדל: גובה התמונה חלקי 48)")
+    p.add_argument("--simple-rule", action="store_true", help="הכלל הקודם במקום מודל החיזוי")
     p.add_argument("--tiles", action="store_true", help="מוצא גם חיות רחוקות וקטנות, אבל איטי פי 5")
     p.add_argument("--no-species", action="store_true", help="בלי זיהוי המין (מהיר יותר)")
     p.add_argument("--confidence", type=float, default=0.2)
@@ -271,7 +285,7 @@ if __name__ == "__main__":
         detect = megadetector(args.confidence)
         rows, speed = run(args.video, args.zones, tiled(detect) if args.tiles else detect, args.out,
                           args.fps, args.window_seconds, args.min_approach,
-                          None if args.no_species else deepfaune())
+                          None if args.no_species else deepfaune(), not args.simple_rule)
         for row in rows:
             print(row)
         print(speed)
