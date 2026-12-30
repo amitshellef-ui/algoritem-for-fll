@@ -57,6 +57,37 @@ def megadetector(min_confidence=0.2):
     return detect
 
 
+def keep_best(found, overlap=0.5):
+    """אותה חיה נמצאה כמה פעמים: משאירים את המלבן הבטוח ביותר."""
+    if not found:
+        return []
+    merged = sv.Detections(xyxy=np.array([d[:4] for d in found], dtype=np.float32),
+                           confidence=np.array([d[4] for d in found], dtype=np.float32),
+                           class_id=np.zeros(len(found), dtype=int)).with_nms(overlap, overlap_metric=sv.OverlapMetric.IOS)
+    return [(*map(float, box), float(c)) for box, c in zip(merged.xyxy, merged.confidence)]
+
+
+def without_blur(detect, share=0.95, sure=0.7):
+    """מוחק מלבן לא בטוח שמכסה כמעט את כל התמונה: לרוב זה טשטוש, ערפל או לכלוך על העדשה, ולא חיה."""
+    def detect_animals(frame):
+        area = frame.shape[0] * frame.shape[1]
+        return [d for d in detect(frame) if d[4] >= sure or (d[2] - d[0]) * (d[3] - d[1]) <= share * area]
+
+    return detect_animals
+
+
+def brightened(detect):
+    """מחפש גם בתמונה מובהרת, כדי למצוא חיות כהות בלילה (למשל חזיר בר). איטי פי 2."""
+    clahe = cv2.createCLAHE(3.0, (8, 8))
+
+    def detect_both(frame):
+        lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
+        lab[..., 0] = clahe.apply(lab[..., 0])
+        return keep_best([*detect(frame), *detect(cv2.cvtColor(lab, cv2.COLOR_LAB2BGR))])
+
+    return detect_both
+
+
 def tiled(detect, share=0.6, overlap=0.5):
     """בודק את כל התמונה וגם 4 חלקים מוגדלים שלה, כדי למצוא חיות רחוקות וקטנות. איטי פי 5."""
     def detect_tiles(frame):
@@ -70,13 +101,7 @@ def tiled(detect, share=0.6, overlap=0.5):
                     cut = (left and x1 < 3) or (top and y1 < 3) or (not left and x2 > w - 3) or (not top and y2 > h - 3)
                     if not cut:
                         found.append((x1 + left, y1 + top, x2 + left, y2 + top, c))
-        if not found:
-            return []
-        # אותה חיה נמצאת כמה פעמים. משאירים את המלבן הבטוח ביותר
-        merged = sv.Detections(xyxy=np.array([d[:4] for d in found], dtype=np.float32),
-                               confidence=np.array([d[4] for d in found], dtype=np.float32),
-                               class_id=np.zeros(len(found), dtype=int)).with_nms(overlap, overlap_metric=sv.OverlapMetric.IOS)
-        return [(*map(float, box), float(c)) for box, c in zip(merged.xyxy, merged.confidence)]
+        return keep_best(found, overlap)
 
     return detect_tiles
 
@@ -323,6 +348,7 @@ if __name__ == "__main__":
     p.add_argument("--min-approach", type=float, help="פיקסלים (ברירת מחדל: גובה התמונה חלקי 48)")
     p.add_argument("--simple-rule", action="store_true", help="הכלל הקודם במקום מודל החיזוי")
     p.add_argument("--tiles", action="store_true", help="מוצא גם חיות רחוקות וקטנות, אבל איטי פי 5")
+    p.add_argument("--night", action="store_true", help="מחפש גם בתמונה מובהרת, לחיות כהות בלילה. איטי פי 2")
     p.add_argument("--no-species", action="store_true", help="בלי זיהוי המין (מהיר יותר)")
     p.add_argument("--confidence", type=float, default=0.2)
     args = parser.parse_args()
@@ -330,7 +356,9 @@ if __name__ == "__main__":
         grid(args.video)
         print("נשמר grid.jpg")
     else:
-        detect = megadetector(args.confidence)
+        detect = without_blur(megadetector(args.confidence))
+        if args.night:
+            detect = brightened(detect)
         rows, speed = run(args.video, args.zones, tiled(detect) if args.tiles else detect, args.out,
                           args.fps, args.window_seconds, args.min_approach,
                           None if args.no_species else deepfaune(), not args.simple_rule)

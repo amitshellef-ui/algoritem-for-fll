@@ -6,7 +6,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from run_video import IN_ISRAEL, SpeciesVoter, best_in_israel, run, species_name, tiled
+from run_video import IN_ISRAEL, SpeciesVoter, best_in_israel, brightened, run, species_name, tiled, without_blur
 
 ZONES = Path(__file__).with_name("zones.json")  # בתמונה בגובה 480: כביש מ-y=398, שוליים מ-y=202
 FPS, SECONDS = 30, 5
@@ -79,6 +79,17 @@ class PipelineTest(unittest.TestCase):
     def test_two_animals_only_one_alerts(self):
         rows = simulate(lambda t: (150, 220 + 45 * t), lambda t: (480, 300))
         self.assertEqual(sorted(r["result"] for r in rows), ["alerted_before_road", "no_alert"])
+
+    def test_unsure_box_over_whole_image_is_dropped(self):
+        frame = np.zeros((100, 200, 3), np.uint8)
+        clean = lambda *boxes: without_blur(lambda f: list(boxes))(frame)
+        self.assertEqual(clean((0, 0, 200, 100, 0.5)), [])
+        self.assertEqual(len(clean((0, 0, 200, 100, 0.9), (10, 10, 50, 50, 0.3))), 2)
+
+    def test_night_mode_finds_each_animal_once(self):
+        dark = np.full((100, 200, 3), 20, np.uint8)
+        seen = brightened(lambda f: [(10, 10, 50, 50, 0.4)] if f is dark else [(11, 10, 50, 50, 0.6), (120, 20, 160, 60, 0.5)])(dark)
+        self.assertEqual(sorted(round(d[4], 1) for d in seen), [0.5, 0.6])
 
     def test_tiles_find_each_animal_once(self):
         row = self.one(lambda t: (300, 220 + 45 * t), find=tiled(find_brown))
