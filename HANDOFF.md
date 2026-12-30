@@ -34,6 +34,7 @@ python run_video.py run video.mp4    # הרצה מלאה על סרטון
 | `train_ena24.py` | הורדה, בדיקה ואימון על ENA24 |
 | `predictor.py`, `predictor.json` | מודל החיזוי: 13 מספרים, ועוד כלל לחיה שהולכת ישר ובקצב קבוע |
 | `train_predictor.py` | אימון ובדיקה של מודל החיזוי |
+| `fetch_inaturalist.py`, `fetch_mammalps.py` | הורדת תמונות ברישיון חופשי, והורדת מסלולים מסומנים |
 | `collect_images.py`, `fetch_nacti.py` | איסוף תמונות שזוהו נכון, והורדת תמונות נבחרות מ-NACTI |
 | `test_*.py` | בדיקות |
 | `CLAUDE.md` | הוראות קצרות ש-Claude קורא לבד בתחילת כל סשן |
@@ -182,7 +183,9 @@ Deepfaune עדיף ב-7 מתוך 9, ולכן נשאר במערכת. שלנו ע�
 | גמל: 3 מאגרי Roboflow | צריך חשבון שלי | לא ידוע |
 | פרה, חזיר בר: NACTI, רק תמונות נבחרות | אושר, 150 תמונות מכל אחד בבדיקה | המלא ענק |
 | כביש בלי חיות: AVDL, לבדיקת התראות שווא מרכבים | אושר, עוד לא הורד | 2.3GB |
-| צבי | אין מקור מתאים. לחפש, או לצלם | |
+| צבי, יעל, גמל, תן, זאב, חזיר בר: iNaturalist (`fetch_inaturalist.py`) | 957 תמונות ירדו, בבדיקה מול המודל הקיים. בחלק יש רק עקבות או גולגולת | 0.4GB |
+| MammAlps (`fetch_mammalps.py`): מסלולי אייל, שועל, זאב וארנבת | אושר ובהורדה, מסלולים בלבד. **לא מסחרי** | קטן |
+| סרטונים של צבי, יעל וגמל | לא נמצא מאגר פתוח. מחכים למארג ולרשות הטבע והגנים, או לצלם | |
 | כלב מול "כביש" מחבל בחצר | אני אצלם | |
 
 הורדת תנים להרצה חוזרת: `Jackals.zip` (0.6GB). קישור: `https://zenodo.org/api/records/14755155/files/Jackals.zip/content`
@@ -203,5 +206,5 @@ python analyze_scan.py out/scan/foxes --species
 - להוריד רק מה שאישרתי, ורק ממקורות שמסומנים כמותרים ב-`sources.csv`. לא מיוטיוב. לא להירשם לאתרים בשמי.
 - לכל מקור תיקייה `data/raw/<שם>/` עם הרישיון והקישור. פרט לא ידוע נכתב "לא ידוע".
 - לא להעתיק מ-`Kesuakmama/RoadAnimal-Alert-System` ומ-`sapanamohdali/wildlife-vehicle-collision-avoidance`: אין להם רישיון.
-- בפרסום לתת קרדיט ל-NESTLER (CC BY 4.0), ל-MegaDetector ול-DeepFaune.
+- בפרסום לתת קרדיט ל-NESTLER (CC BY 4.0), ל-MegaDetector, ל-DeepFaune, ל-MammAlps (CC BY-NC 4.0) ולצלמים ב-iNaturalist (`manifest.csv`).
 - אם מוסיפים את `ultralytics`, הרישיון שלו (AGPL-3.0) מחייב לפרסם את הקוד שלנו באותו רישיון. כרגע הוא לא בשימוש.
