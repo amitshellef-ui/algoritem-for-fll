@@ -64,6 +64,11 @@ class PipelineTest(unittest.TestCase):
         row = self.one(lambda t: (300, 220 + 45 * t), predict=False)
         self.assertEqual(row["result"], "alerted_before_road")
 
+    def test_yellow_warning_comes_before_red(self):
+        row = self.one(lambda t: (300, 220 + 45 * t))
+        self.assertLessEqual(row["near"], row["alert"])
+        self.assertGreaterEqual(row["near_seconds"], row["lead_seconds"])
+
     def test_walking_away_no_alert(self):
         self.assertEqual(self.one(lambda t: (300, 380 - 40 * t))["result"], "no_alert")
 

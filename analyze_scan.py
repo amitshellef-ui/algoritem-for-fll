@@ -44,7 +44,9 @@ def alerts(scan, frames, road, shoulder, window_seconds=1.0, approach=1 / 48, pr
     tracks = {}
     for n, animals in enumerate(frames):
         for i, state in logic.update({i: ((b[0] + b[2]) / 2, b[3], b[3] - b[1]) for i, b in animals.items()}).items():
-            t = tracks.setdefault(i, {"first_seen": n / fps, "first_state": state, "alert": None, "road": None})
+            t = tracks.setdefault(i, {"first_seen": n / fps, "first_state": state, "near": None, "alert": None, "road": None})
+            if state in ("NEAR", "APPROACHING") and t["near"] is None:
+                t["near"] = n / fps
             if state == "APPROACHING" and t["alert"] is None:
                 t["alert"] = n / fps
             if state == "ON_ROAD" and t["road"] is None:
@@ -56,7 +58,9 @@ def alerts(scan, frames, road, shoulder, window_seconds=1.0, approach=1 / 48, pr
 def show(name, rows):
     leads = sorted(r["lead_seconds"] for r in rows if r["lead_seconds"] != "")
     print(f"{name}:", dict(Counter(r["result"] for r in rows)),
-          "| שניות לפני הכביש, חציון:", leads[len(leads) // 2] if leads else None)
+          "| שניות לפני הכביש, חציון:", leads[len(leads) // 2] if leads else None,
+          f"| אזהרה צהובה: לפני {sum(r['near_seconds'] != '' for r in rows)} מתוך {sum(r['road'] is not None for r in rows)} כניסות, "
+          f"בלי כניסה: {sum(r['near'] is not None and r['road'] is None for r in rows)}")
 
 
 def main(folder, with_species):

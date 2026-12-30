@@ -29,6 +29,7 @@ IN_ISRAEL = {"badger", "bird", "cat", "cow", "dog", "equid", "fallow deer", "fox
              "ibex", "lagomorph", "micromammal", "mongoose", "mustelid", "nutria", "otter", "porcupine", "roe deer", "sheep",
              "wild boar", "wolf"}
 DECIDE_SECONDS = 0.6  # אחרי כמה זמן שרואים חיה כבר מותר להתריע עליה
+HOLD_SECONDS = 2  # הפס האדום נשאר דלוק לפחות 2 שניות, כדי שלא יהבהב
 COLORS = {"IGNORED": (160, 160, 160), "SAFE": (0, 180, 0), "NEAR": (0, 200, 255), "APPROACHING": (0, 0, 255), "ON_ROAD": (255, 0, 255)}
 
 
@@ -165,7 +166,7 @@ def make_tracker(fps):
 
 
 def summarize(tracks):
-    """tracks: {id: {"first_seen", "alert", "road"}} בשניות (None = לא קרה)."""
+    """tracks: {id: {"first_seen", "near", "alert", "road"}} בשניות (None = לא קרה). near = אזהרה צהובה, alert = אדומה."""
     rows = []
     for track_id, t in sorted(tracks.items()):
         warned = t["alert"] is not None and (t["road"] is None or t["alert"] < t["road"])
@@ -176,7 +177,9 @@ def summarize(tracks):
         else:
             result = "alert_no_entry" if warned else "no_alert"
         lead = round(t["road"] - t["alert"], 2) if result == "alerted_before_road" else ""
-        rows.append({"track_id": track_id, **t, "lead_seconds": lead, "result": result})
+        early = t["near"] is not None and t["road"] is not None and t["near"] < t["road"]
+        rows.append({"track_id": track_id, **t, "near_seconds": round(t["road"] - t["near"], 2) if early else "",
+                     "lead_seconds": lead, "result": result})
     return rows
 
 
@@ -193,7 +196,7 @@ def run(video, zones, detect, out_dir="out", fps=10, window_seconds=1.0, min_app
     writer = logic = None
     tracker = make_tracker(fps)
     species = SpeciesVoter(classify) if classify else None
-    tracks, processed, index, detect_time = {}, 0, -1, 0.0
+    tracks, trails, processed, index, detect_time, danger_until = {}, {}, 0, -1, 0.0, 0
     while True:
         ok, frame = capture.read()
         if not ok:
@@ -225,12 +228,19 @@ def run(video, zones, detect, out_dir="out", fps=10, window_seconds=1.0, min_app
 
         now = round(index / source_fps, 2)
         for i, state in states.items():
-            t = tracks.setdefault(i, {"first_seen": now, "alert": None, "road": None})
+            t = tracks.setdefault(i, {"first_seen": now, "near": None, "alert": None, "road": None})
+            if state in ("NEAR", "APPROACHING") and t["near"] is None:
+                t["near"] = now  # אזהרה צהובה
             if state == "APPROACHING" and t["alert"] is None:
                 t["alert"] = now
             if state == "ON_ROAD" and t["road"] is None:
                 t["road"] = now
-        writer.write(draw(frame, road, shoulder, animals, states, names))
+        for i, b in animals.items():
+            trails[i] = [(n, p) for n, p in trails.get(i, []) if processed - n < fps] + [(processed, ((b[0] + b[2]) / 2, b[3]))]
+        headings = {i: heading(trails[i], fps) for i in animals}
+        if {"APPROACHING", "ON_ROAD"} & set(states.values()):
+            danger_until = processed + HOLD_SECONDS * fps
+        writer.write(draw(frame, road, shoulder, animals, states, names, headings, processed < danger_until))
         processed += 1
 
     capture.release()
@@ -240,23 +250,45 @@ def run(video, zones, detect, out_dir="out", fps=10, window_seconds=1.0, min_app
 
     rows = [{"species": species.name(row["track_id"]) if species else "", **row} for row in summarize(tracks)]
     with open(out_dir / "events.csv", "w", newline="", encoding="utf-8") as f:
-        table = csv.DictWriter(f, ["species", "track_id", "first_seen", "alert", "road", "lead_seconds", "result"])
+        table = csv.DictWriter(f, ["species", "track_id", "first_seen", "near", "alert", "road", "near_seconds", "lead_seconds", "result"])
         table.writeheader()
         table.writerows(rows)
     return rows, {"frames": processed, "analysis_fps": round(fps, 1),
                   "detector_fps": round(processed / max(detect_time, 1e-9), 1)}
 
 
-def draw(frame, road, shoulder, animals, states, names):
-    for polygon, color in ((shoulder, (0, 200, 255)), (road, (0, 0, 255))):
-        cv2.polylines(frame, [np.array(polygon, dtype=np.int32)], True, color, 2)
+def heading(trail, fps):
+    """לאן החיה הולכת: כמה פיקסלים בשנייה היא זזה לכל כיוון, לפי נקודות הרגליים בשנייה האחרונה."""
+    if len(trail) < 4:
+        return None
+    frames, points = np.array([n for n, _ in trail]) / fps, np.array([p for _, p in trail])
+    return np.polyfit(frames - frames[-1], points, 1)[0]
+
+
+def draw(frame, road, shoulder, animals, states, names, headings=None, danger=False):
+    """מצייר את האזורים, החיות, חץ למקום הצפוי בעוד שנייה וחצי, ופס למעלה: צהוב = חיה ליד הכביש, אדום = סכנה.
+    danger: להשאיר את הפס אדום גם אם ההתראה כבר נגמרה."""
+    height, width = frame.shape[:2]
+    scale = max(0.5, height / 900)
+    line = max(1, round(2 * scale))
+    shade = frame.copy()
+    for polygon, color in ((shoulder, COLORS["NEAR"]), (road, COLORS["APPROACHING"])):
+        cv2.fillPoly(shade, [np.array(polygon, dtype=np.int32)], color)
+    cv2.addWeighted(shade, 0.15, frame, 0.85, 0, dst=frame)
     for i, box in animals.items():
         x1, y1, x2, y2 = map(int, box)
-        cv2.rectangle(frame, (x1, y1), (x2, y2), COLORS[states[i]], 2)
-        cv2.putText(frame, f"#{i} {names[i]} {states[i]}", (x1, max(15, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, COLORS[states[i]], 2)
-    if {"APPROACHING", "ON_ROAD"} & set(states.values()):
-        cv2.rectangle(frame, (0, 0), (frame.shape[1], 34), (0, 0, 255), -1)
-        cv2.putText(frame, "ALERT: ANIMAL", (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+        color, feet = COLORS[states[i]], ((x1 + x2) // 2, y2)
+        cv2.rectangle(frame, (x1, y1), (x2, y2), color, line)
+        cv2.putText(frame, f"#{i} {names[i]}", (x1, max(round(75 * scale), y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.7 * scale, color, line)
+        move = (headings or {}).get(i)
+        if move is not None and np.hypot(*move) * 1.5 >= height / 48:  # חיה שכמעט עומדת לא מקבלת חץ
+            cv2.arrowedLine(frame, feet, tuple(int(p + 1.5 * m) for p, m in zip(feet, move)), color, line * 2, tipLength=0.25)
+    now = set(states.values())
+    text = ("DANGER: animal on road" if "ON_ROAD" in now else "DANGER: animal entering road" if danger or "APPROACHING" in now
+            else "SLOW DOWN: animal near road" if "NEAR" in now else None)
+    if text:
+        cv2.rectangle(frame, (0, 0), (width, round(50 * scale)), COLORS["APPROACHING" if text.startswith("DANGER") else "NEAR"], -1)
+        cv2.putText(frame, text, (round(12 * scale), round(36 * scale)), cv2.FONT_HERSHEY_SIMPLEX, 1.1 * scale, (0, 0, 0), line)
     return frame
 
 
