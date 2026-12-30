@@ -1,7 +1,9 @@
-"""מוריד מ-iNaturalist תמונות ברישיון חופשי בלבד (CC0, CC BY, CC BY-SA) של חיות שחסרות לנו.
+"""מוריד מ-iNaturalist תמונות של חיות שחסרות לנו.
 
-python fetch_inaturalist.py          # עד 200 תצפיות לכל מין
-python fetch_inaturalist.py 50
+python fetch_inaturalist.py          # מכל העולם, רישיון חופשי בלבד (CC0, CC BY, CC BY-SA), עד 200 תצפיות לכל מין
+python fetch_inaturalist.py israel   # רק מישראל, גם ברישיון לא מסחרי (CC BY-NC, CC BY-NC-SA), עד 300 תמונות לכל חיה
+
+הרצה שנייה מוסיפה לתמונות שכבר ירדו.
 
 תמונה אחת מכל תצפית. הצלם, הרישיון והקישור של כל תמונה נשמרים ב-data/raw/inaturalist/manifest.csv.
 """
@@ -13,13 +15,16 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path("data/raw/inaturalist")
 LICENSES = {"cc0", "cc-by", "cc-by-sa"}
+NON_COMMERCIAL = LICENSES | {"cc-by-nc", "cc-by-nc-sa"}  # אושר על ידי המשתמש 30.12.2026
+ISRAEL, PER_ANIMAL, PER_OBSERVER = 6815, 300, 10
 PHOTOS = "https://inaturalist-open-data.s3.amazonaws.com/photos/"
 SPECIES = {"Gazella gazella": "gazelle", "Gazella dorcas": "gazelle", "Capra nubiana": "ibex", "Camelus dromedarius": "camel",
-           "Canis aureus": "jackal", "Canis lupus": "wolf", "Sus scrofa": "wild boar"}
+           "Canis aureus": "jackal", "Canis lupus": "wolf", "Sus scrofa": "wild boar", "Hyaena hyaena": "hyena"}
 COLUMNS = ["animal", "species", "path", "observation", "observer", "place", "license", "attribution"]
 
 
@@ -40,30 +45,43 @@ def api(path, **query):
     return json.loads(read(f"https://api.inaturalist.org/v1/{path}?{urllib.parse.urlencode(query)}"))["results"]
 
 
-def free_photo(observation):
-    """התמונה הראשונה בתצפית שהרישיון שלה חופשי."""
-    return next((p for p in observation["photos"] if p.get("license_code") in LICENSES and p["url"].startswith(PHOTOS)), None)
+def free_photo(observation, licenses=LICENSES):
+    """התמונה הראשונה בתצפית שהרישיון שלה מותר."""
+    return next((p for p in observation["photos"] if p.get("license_code") in licenses and p["url"].startswith(PHOTOS)), None)
 
 
 if __name__ == "__main__":
-    limit = int(sys.argv[1]) if len(sys.argv) > 1 else 200
+    israel = "israel" in sys.argv[1:]
+    licenses = NON_COMMERCIAL if israel else LICENSES
+    manifest = ROOT / "manifest.csv"
     ROOT.mkdir(parents=True, exist_ok=True)
-    (ROOT / "SOURCE.txt").write_text("https://www.inaturalist.org\nCC0 / CC BY / CC BY-SA, per photo: see manifest.csv\n")
-    rows = []
+    (ROOT / "SOURCE.txt").write_text("https://www.inaturalist.org\nLicence per photo, some non-commercial only: see manifest.csv\n")
+    rows = list(csv.reader(open(manifest, encoding="utf-8")))[1:] if manifest.exists() else []
+    have, taken, per_observer = {r[3] for r in rows}, Counter(), Counter()
     for species, animal in SPECIES.items():
         taxon = next(t for t in api("taxa", q=species, rank="species", per_page=30) if t["name"] == species)
-        found = api("observations", taxon_id=taxon["id"], photo_license=",".join(sorted(LICENSES)), photos="true",
-                    per_page=min(200, limit), order_by="votes", **({} if animal == "camel" else {"quality_grade": "research"}))
-        for observation in found:
-            photo = free_photo(observation)
-            if not photo:
-                continue
-            path = ROOT / "images" / animal / f"{observation['id']}.jpg"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if not path.exists():
-                path.write_bytes(read(photo["url"].replace("/square.", "/large.")))
-            rows.append([animal, species, path.as_posix(), f"https://www.inaturalist.org/observations/{observation['id']}",
-                         observation["user"]["id"], observation.get("place_guess") or "", photo["license_code"], photo["attribution"]])
-        with open(ROOT / "manifest.csv", "w", newline="", encoding="utf-8") as f:
-            csv.writer(f).writerows([COLUMNS, *rows])
-        print(species, "|", animal, "|", len(found), "תצפיות |", sum(r[1] == species for r in rows), "תמונות", flush=True)
+        extra = {} if animal == "camel" else {"quality_grade": "research"}
+        if israel:
+            extra["place_id"] = ISRAEL
+        for page in (1, 2, 3) if israel else (1,):
+            found = api("observations", taxon_id=taxon["id"], photo_license=",".join(sorted(licenses)), photos="true",
+                        per_page=200, page=page, order_by="votes", **extra)
+            for observation in found:
+                photo, link = free_photo(observation, licenses), f"https://www.inaturalist.org/observations/{observation['id']}"
+                who = (animal, observation["user"]["id"])
+                if not photo or link in have or israel and (taken[animal] >= PER_ANIMAL or per_observer[who] >= PER_OBSERVER):
+                    continue
+                path = ROOT / "images" / animal / f"{observation['id']}.jpg"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if not path.exists():
+                    path.write_bytes(read(photo["url"].replace("/square.", "/large.")))
+                rows.append([animal, species, path.as_posix(), link, observation["user"]["id"],
+                             observation.get("place_guess") or "", photo["license_code"], photo["attribution"]])
+                have.add(link)
+                taken[animal] += 1
+                per_observer[who] += 1
+            with open(manifest, "w", newline="", encoding="utf-8") as f:
+                csv.writer(f).writerows([COLUMNS, *rows])
+            if len(found) < 200 or israel and taken[animal] >= PER_ANIMAL:
+                break
+        print(species, "|", animal, "|", taken[animal], "תמונות חדשות", flush=True)
