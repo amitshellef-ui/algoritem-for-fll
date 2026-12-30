@@ -67,15 +67,20 @@ def from_videos(folder, animal, classify):
         lengths = Counter(i for f in frames for i in f)
         capture = cv2.VideoCapture(scan["video"])
         step = max(1, round(capture.get(cv2.CAP_PROP_FPS) / scan["fps"]))
+        # לכל מעקב של שנייה לפחות: התמונה שבה החיה הכי גדולה
+        area = lambda box: (box[2] - box[0]) * (box[3] - box[1])
+        wanted = defaultdict(list)
         for i, length in lengths.items():
-            if length < 10:  # מעקב קצר משנייה
-                continue
-            # התמונה שבה החיה הכי גדולה
-            n = max((n for n, f in enumerate(frames) if i in f), key=lambda n: (frames[n][i][2] - frames[n][i][0]) * (frames[n][i][3] - frames[n][i][1]))
-            capture.set(cv2.CAP_PROP_POS_FRAMES, n * step)
-            ok, frame = capture.read()
-            if not ok:
-                continue
+            if length >= 10:
+                wanted[max((n for n, f in enumerate(frames) if i in f), key=lambda n: area(frames[n][i]))].append(i)
+        # קוראים ברצף ולא קופצים: קפיצה לאמצע סרטון MOV מחזירה תמונה לא מדויקת, והמלבן לא יושב על החיה
+        images = {}
+        for index in range(max(wanted, default=-1) * step + 1):
+            capture.grab()
+            if index % step == 0 and index // step in wanted:
+                images[index // step] = capture.retrieve()[1]
+        for n, i in ((n, i) for n, ids in sorted(wanted.items()) for i in ids):
+            frame = images[n].copy()
             label, confidence = classify(crop(frame, frames[n][i]))
             good = species_name(label) == animal
             if good:
