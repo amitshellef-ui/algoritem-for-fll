@@ -16,7 +16,7 @@ import numpy as np
 from analyze_scan import track
 from predictor import AHEAD, MAX_DISTANCE, SECONDS, WEIGHTS, features, should_alert
 
-THRESHOLD = 0.16  # מתריעים מ-16% סיכוי. נבחר על 19 סרטוני הלילה הראשונים
+THRESHOLD = 0.2  # מתריעים מ-20% סיכוי. נבחר כדי לתפוס כמו קודם, עם פחות התראות סתם
 
 
 def pairs(files):
