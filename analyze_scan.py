@@ -78,7 +78,7 @@ def main(folder, with_species):
     if with_species:
         classify, total = deepfaune(), Counter()
         for scan, frames in zip(scans, tracked):
-            voter, capture = SpeciesVoter(classify, every=10), cv2.VideoCapture(scan["video"])
+            voter, capture = SpeciesVoter(classify, looks=range(1, 42, 10)), cv2.VideoCapture(scan["video"])
             step = max(1, round(capture.get(cv2.CAP_PROP_FPS) / scan["fps"]))
             for animals in frames:
                 ok, image = capture.read()

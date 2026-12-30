@@ -119,12 +119,27 @@ class PipelineTest(unittest.TestCase):
         model["weights"] = model["weights"] / 1000  # לא בטוח
         self.assertEqual(new_species_name(np.array([0, 0, 1.0]), model, sure=0.5), None)
 
+    def test_crow_that_looks_like_cow_waits(self):
+        frame, box = np.zeros((50, 50, 3), np.uint8), {1: (0, 0, 20, 20)}
+
+        def waits(*answers):
+            answers = iter(answers)
+            voter, result = SpeciesVoter(lambda crop: next(answers)), []
+            for _ in range(17):
+                voter.update(frame, box)
+                result.append(voter.maybe_bird(1))
+            return result.count(True)
+
+        self.assertEqual(waits(*[("cow", 0.9)] * 5), 2)  # פרה אמיתית: מחכים רק לתמונה השנייה
+        self.assertEqual(waits(("cow", 0.9), ("bird", 0.5), *[("cow", 0.9)] * 3), 15)  # גם אז לא נחסמת לתמיד
+        self.assertEqual(waits(*[("fox", 0.9)] * 5), 0)
+
     def test_species_by_majority(self):
         answers = iter([("fox", 0.9), ("cat", 0.5), ("fox", 0.8)] + [("cat", 1.0)] * 50)
-        voter = SpeciesVoter(lambda crop: next(answers), votes=3, every=5)
+        voter = SpeciesVoter(lambda crop: next(answers), looks=(1, 6, 11))
         for _ in range(40):
             voter.update(np.zeros((50, 50, 3), np.uint8), {7: (5, 5, 20, 20)})
-        self.assertEqual((voter.name(7), voter.count[7], voter.name(8)), ("fox", 3, ""))
+        self.assertEqual((voter.name(7), round(sum(voter.scores[7].values()), 1), voter.name(8)), ("fox", 2.2, ""))
 
 
 if __name__ == "__main__":

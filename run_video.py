@@ -31,6 +31,8 @@ IN_ISRAEL = {"badger", "bird", "cat", "cow", "dog", "equid", "fallow deer", "fox
 DECIDE_SECONDS = 0.6  # אחרי כמה זמן שרואים חיה כבר מותר להתריע עליה
 NEW_MODEL = Path(__file__).with_name("out") / "species_israel.npz"  # נוצר ב-train_species.py
 HOOFED = {"fallow deer", "roe deer", "ibex", "cow", "equid", "sheep", "goat", "unknown"}  # כך Deepfaune קורא לצבי ולגמל
+MISTAKES = HOOFED | {"wild boar", "dog", "gazelle", "camel"}  # כך Deepfaune קורא לפעמים לעורב בתמונה הראשונה
+LOOKS = (1, 3, 6, 11, 16)  # באילו פעמים שרואים את החיה בודקים איזו חיה זו (10 פעמים בשנייה)
 HOLD_SECONDS = 2  # הפס האדום נשאר דלוק לפחות 2 שניות, כדי שלא יהבהב
 COLORS = {"IGNORED": (160, 160, 160), "SAFE": (0, 180, 0), "NEAR": (0, 200, 255), "APPROACHING": (0, 0, 255), "ON_ROAD": (255, 0, 255)}
 
@@ -111,23 +113,30 @@ def tiled(detect, share=0.6, overlap=0.5):
 class SpeciesVoter:
     """אומר איזו חיה זו. בודק כמה תמונות שונות של אותה חיה ומחליט לפי רוב, כי תמונה אחת יכולה להטעות."""
 
-    def __init__(self, classify, votes=5, every=5):
-        self.classify, self.votes, self.every = classify, votes, every
-        self.scores, self.seen, self.count = defaultdict(Counter), Counter(), Counter()
+    def __init__(self, classify, looks=LOOKS):
+        self.classify, self.looks = classify, looks
+        self.scores, self.seen = defaultdict(Counter), Counter()
 
     def update(self, frame, animals):
         for i, (x1, y1, x2, y2) in animals.items():
             self.seen[i] += 1
-            if self.count[i] >= self.votes or self.seen[i] % self.every != 1:
+            if self.seen[i] not in self.looks:
                 continue
             crop = frame[max(0, int(y1)):int(y2), max(0, int(x1)):int(x2)]
             if crop.size:
                 name, confidence = self.classify(crop)
                 self.scores[i][species_name(name)] += confidence
-                self.count[i] += 1
 
     def name(self, i):
         return self.scores[i].most_common(1)[0][0] if self.scores.get(i) else ""
+
+    def maybe_bird(self, i):
+        """אולי זו ציפור: השם הוא אחד מהטעויות הנפוצות, ועוד אין תמונה שנייה, או שאחת התמונות נראתה כמו ציפור.
+
+        נגמר אחרי 16 תצפיות (1.6 שניות), כדי שחיה גדולה אמיתית לא תיחסם.
+        """
+        until = self.looks[-1] if IGNORED & set(self.scores[i]) else self.looks[1]
+        return self.name(i) in MISTAKES and self.seen[i] < until
 
 
 def best_in_israel(answers):
@@ -271,6 +280,8 @@ def run(video, zones, detect, out_dir="out", fps=10, window_seconds=1.0, min_app
         names = {i: species.name(i) if species else "" for i in animals}
 
         states = {i: "IGNORED" if names[i] in IGNORED else state for i, state in states.items()}
+        if species:  # בינתיים רק אזהרה צהובה
+            states = {i: "NEAR" if state == "APPROACHING" and species.maybe_bird(i) else state for i, state in states.items()}
 
         now = round(index / source_fps, 2)
         for i, state in states.items():
