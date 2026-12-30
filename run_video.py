@@ -29,6 +29,8 @@ IN_ISRAEL = {"badger", "bird", "cat", "cow", "dog", "equid", "fallow deer", "fox
              "ibex", "lagomorph", "micromammal", "mongoose", "mustelid", "nutria", "otter", "porcupine", "roe deer", "sheep",
              "wild boar", "wolf"}
 DECIDE_SECONDS = 0.6  # אחרי כמה זמן שרואים חיה כבר מותר להתריע עליה
+NEW_MODEL = Path(__file__).with_name("out") / "species_israel.npz"  # נוצר ב-train_species.py
+HOOFED = {"fallow deer", "roe deer", "ibex", "cow", "equid", "sheep", "goat", "unknown"}  # כך Deepfaune קורא לצבי ולגמל
 HOLD_SECONDS = 2  # הפס האדום נשאר דלוק לפחות 2 שניות, כדי שלא יהבהב
 COLORS = {"IGNORED": (160, 160, 160), "SAFE": (0, 180, 0), "NEAR": (0, 200, 255), "APPROACHING": (0, 0, 255), "ON_ROAD": (255, 0, 255)}
 
@@ -139,17 +141,36 @@ def best_in_israel(answers):
     return next(((name, confidence) for name, confidence in answers if name in IN_ISRAEL - IGNORED), ("unknown", 0.0))
 
 
+def new_species_name(vector, model, sure=0.3):
+    """"gazelle" או "camel" אם המודל שלנו בחר בהם בסיכוי של 30% לפחות, אחרת None."""
+    vector = vector / np.linalg.norm(vector)
+    x = (vector - model["mean"]) / model["scale"] / np.sqrt(len(vector))
+    scores = np.append(x, 1) @ model["weights"]
+    chances = np.exp(scores - scores.max())
+    chances /= chances.sum()
+    name = str(model["classes"][chances.argmax()])
+    return name if name in {"gazelle", "camel"} and chances.max() >= sure else None
+
+
 def deepfaune():
-    """מחזיר פונקציה: תמונה גזורה של חיה -> (שם המין, ביטחון). רק חיות שקיימות בישראל."""
+    """מחזיר פונקציה: תמונה גזורה של חיה -> (שם המין, ביטחון). רק חיות שקיימות בישראל.
+
+    Deepfaune לא מכיר צבי וגמל. אם יש את המודל שלנו (NEW_MODEL), הוא נשאל כש-Deepfaune אומר חיה עם פרסות.
+    """
     import sparrow_engine as spe
 
     ensure_model(SPECIES_MODEL)
     path = Path(tempfile.mkdtemp()) / "crop.jpg"
+    ours = dict(np.load(NEW_MODEL)) if NEW_MODEL.exists() else None
 
     def classify(crop):
         cv2.imwrite(str(path), crop)
         answers = spe.classify(str(path), model=SPECIES_MODEL)[0].classifications
-        return best_in_israel([(a.label, a.confidence) for a in answers])
+        name, confidence = best_in_israel([(a.label, a.confidence) for a in answers])
+        if ours and name in HOOFED:
+            from train_ena24 import bioclip
+            name = new_species_name(np.asarray(bioclip([str(path)])[0], dtype=float), ours) or name
+        return name, confidence
 
     return classify
 

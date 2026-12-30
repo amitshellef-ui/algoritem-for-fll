@@ -6,7 +6,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from run_video import IN_ISRAEL, SpeciesVoter, best_in_israel, brightened, run, species_name, tiled, without_blur
+from run_video import IN_ISRAEL, SpeciesVoter, best_in_israel, brightened, new_species_name, run, species_name, tiled, without_blur
 
 ZONES = Path(__file__).with_name("zones.json")  # בתמונה בגובה 480: כביש מ-y=398, שוליים מ-y=202
 FPS, SECONDS = 30, 5
@@ -110,6 +110,14 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(best_in_israel([("bird", 0.5), ("moose", 0.3)]), ("bird", 0.5))
         self.assertEqual(best_in_israel([("moose", 0.9), ("bear", 0.1)]), ("unknown", 0.0))
         self.assertLessEqual({"dog", "wild boar", "golden jackal", "fox", "cow", "equid"}, IN_ISRAEL)
+
+    def test_our_model_only_names_gazelle_and_camel(self):
+        model = {"mean": np.zeros(3), "scale": 1.0, "classes": np.array(["camel", "cow", "gazelle"]),
+                 "weights": np.vstack([np.eye(3) * 20, np.zeros(3)])}
+        name = lambda *vector: new_species_name(np.array(vector, float), model)
+        self.assertEqual([name(1, 0, 0), name(0, 1, 0), name(0, 0, 1)], ["camel", None, "gazelle"])
+        model["weights"] = model["weights"] / 1000  # לא בטוח
+        self.assertEqual(new_species_name(np.array([0, 0, 1.0]), model, sure=0.5), None)
 
     def test_species_by_majority(self):
         answers = iter([("fox", 0.9), ("cat", 0.5), ("fox", 0.8)] + [("cat", 1.0)] * 50)

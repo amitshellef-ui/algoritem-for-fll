@@ -1,10 +1,10 @@
 """מאמן מסווג על חיות שקיימות בישראל בלבד, ומשווה אותו ל-Deepfaune על אותן תמונות.
 
-python train_species.py crops    # גוזר את החיות מ-ENA24, NACTI ו-NESTLER (רק מה שכבר ירד)
+python train_species.py crops    # גוזר את החיות מ-ENA24, NACTI, NESTLER ו-iNaturalist (רק מה שכבר ירד)
 python train_species.py embed    # הופך כל חיה למספרים בעזרת BioCLIP-2, ושומר את התשובה של Deepfaune
 python train_species.py train    # אימון ובדיקה: מצלמה או סרטון שהיו באימון לא מופיעים בבדיקה
 
-אין לנו תמונות של גמל, צבי ויעל, ולכן הם לא באימון.
+צבי, יעל וגמל מגיעים מ-iNaturalist (fetch_inaturalist.py). המודל מחובר למערכת רק בשביל צבי וגמל.
 """
 import csv
 import hashlib
@@ -18,6 +18,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from run_video import new_species_name
 from train_ena24 import fit, guess
 
 CROPS, FEATURES, OUT = Path("data/crops"), Path("data/crop_features"), Path("out/species_israel.npz")
@@ -50,7 +51,7 @@ def spread(items, group_of, limit):
 
 def crops():
     from analyze_scan import track
-    from run_video import megadetector
+    from run_video import megadetector, without_blur
     from train_ena24 import load
 
     by_animal = defaultdict(list)
@@ -83,6 +84,13 @@ def crops():
                 index += 1
 
     detect = megadetector(0.5)
+    photos = Path("data/raw/inaturalist/manifest.csv")
+    for row in csv.DictReader(open(photos, encoding="utf-8")) if photos.exists() else ():
+        frame = cv2.imread(row["path"])
+        biggest = max(without_blur(detect)(frame), key=lambda d: (d[2] - d[0]) * (d[3] - d[1]), default=None)
+        if biggest:
+            save(frame, biggest[:4], row["animal"], "inaturalist", f"user{row['observer']}", Path(row["path"]).stem)
+
     camera = lambda row: re.sub(r"[_-]?(img|IMG|JPG)?_?\d+$", "", Path(row["path"]).stem)
     by_animal = defaultdict(list)
     with open("data/raw/nacti/manifest.csv", encoding="utf-8") as f:
@@ -119,38 +127,38 @@ def embed():
 
 
 def train():
+    from run_video import HOOFED
+
     files = sorted(FEATURES.glob("*.npz"))
     data = [np.load(f) for f in files]
     x = np.stack([d["x"] for d in data])
     x = x / np.linalg.norm(x, axis=1, keepdims=True)
     names, sources, groups = zip(*[f.stem.split("__")[:3] for f in files])
-    ready, truth = np.array([str(d["deepfaune"]) for d in data]), np.array(names)
+    ready, truth = np.array([str(d["deepfaune"]) for d in data], dtype=object), np.array(names)
     classes = sorted(set(names))
     y = np.array([classes.index(n) for n in names])
     fold = np.array([int(hashlib.md5(f"{s}{g}".encode()).hexdigest(), 16) % 5 for s, g in zip(sources, groups)])
 
     def learn(chosen):
         mean, scale = x[chosen].mean(0), x[chosen].std() + 1e-9
-        prepare = lambda v: (v - mean) / scale / np.sqrt(x.shape[1])
-        return mean, scale, prepare, fit(prepare(x[chosen]), y[chosen], len(classes), decay=1e-3)
+        return {"mean": mean, "scale": scale, "classes": np.array(classes),
+                "weights": fit((x[chosen] - mean) / scale / np.sqrt(x.shape[1]), y[chosen], len(classes))}
 
-    ours = np.empty(len(y), dtype=object)
+    ours, both = np.empty(len(y), dtype=object), ready.copy()
+    hoofed = {DEEPFAUNE.get(n, n) for n in HOOFED}
     for f in range(5):
-        _, _, prepare, weights = learn(fold != f)
-        ours[fold == f] = [classes[a] for a in guess(prepare(x[fold == f]), weights)]
-    print(f"{'חיה':10} כמות | Deepfaune עם סינון | האימון שלנו")
-    scores = []
+        model, mine = learn(fold != f), np.flatnonzero(fold == f)
+        ours[mine] = [classes[a] for a in guess((x[mine] - model["mean"]) / model["scale"] / np.sqrt(x.shape[1]), model["weights"])]
+        for i in mine:
+            if ready[i] in hoofed:
+                both[i] = new_species_name(x[i], model) or ready[i]
+    print(f"{'חיה':10} כמות | Deepfaune עם סינון | האימון שלנו | ביחד (שלנו רק לצבי וגמל)")
     for name in classes:
         mine = truth == name
-        a, b = (ready[mine] == name).mean(), (ours[mine] == name).mean()
-        scores.append((a, b))
-        mistakes = Counter(ours[mine & (ours != name)]).most_common(3)
-        print(f"{name:10} {mine.sum():4} | {a:.0%} | {b:.0%}  טעויות שלנו: {dict(mistakes)}  "
-              f"טעויות Deepfaune: {dict(Counter(ready[mine & (ready != name)]).most_common(3))}")
-    print("ממוצע: Deepfaune {:.0%} | שלנו {:.0%}".format(*np.mean(scores, 0)))
-    mean, scale, _, weights = learn(np.ones(len(y), bool))
+        print(f"{name:10} {mine.sum():4} | " + " | ".join(f"{(a[mine] == name).mean():.0%}" for a in (ready, ours, both)),
+              " טעויות ביחד:", {str(k): v for k, v in Counter(both[mine & (both != name)]).most_common(3)})
     OUT.parent.mkdir(exist_ok=True)
-    np.savez(OUT, weights=weights, mean=mean, scale=scale, classes=classes)
+    np.savez(OUT, **learn(np.ones(len(y), bool)))
 
 
 if __name__ == "__main__":
