@@ -6,7 +6,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from run_video import SpeciesVoter, run, tiled
+from run_video import SpeciesVoter, run, species_name, tiled
 
 ZONES = Path(__file__).with_name("zones.json")  # בתמונה בגובה 480: כביש מ-y=398, שוליים מ-y=202
 FPS, SECONDS = 30, 5
@@ -73,6 +73,10 @@ class PipelineTest(unittest.TestCase):
     def test_birds_do_not_alert(self):
         row = self.one(lambda t: (300, 220 + 45 * t), classify=lambda crop: ("bird", 0.9))
         self.assertEqual((row["species"], row["result"]), ("bird", "no_alert"))
+
+    def test_jackal_and_wolf_share_a_name(self):
+        self.assertEqual({species_name(n) for n in ("wolf", "golden jackal", "golden_jackal")}, {"jackal/wolf"})
+        self.assertEqual([species_name(n) for n in ("fox", "wolverine")], ["fox", "wolverine"])
 
     def test_species_by_majority(self):
         answers = iter([("fox", 0.9), ("cat", 0.5), ("fox", 0.8)] + [("cat", 1.0)] * 50)

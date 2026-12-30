@@ -22,6 +22,7 @@ from alert_logic import ApproachDetector
 MODEL = "MDV6-mit-yolov9-c"  # MegaDetector V6, רישיון MIT. מזהה "חיה", לא את המין
 SPECIES_MODEL = "deepfaune-europe-v1-5"  # רישיון CC-BY-SA-4.0
 IGNORED = {"bird"}  # לא מתריעים עליהן
+DECIDE_SECONDS = 0.6  # אחרי כמה זמן שרואים חיה כבר מותר להתריע עליה
 COLORS = {"IGNORED": (160, 160, 160), "SAFE": (0, 180, 0), "NEAR": (0, 200, 255), "APPROACHING": (0, 0, 255), "ON_ROAD": (255, 0, 255)}
 
 
@@ -88,7 +89,7 @@ class SpeciesVoter:
             crop = frame[max(0, int(y1)):int(y2), max(0, int(x1)):int(x2)]
             if crop.size:
                 name, confidence = self.classify(crop)
-                self.scores[i][name] += confidence
+                self.scores[i][species_name(name)] += confidence
                 self.count[i] += 1
 
     def name(self, i):
@@ -114,6 +115,19 @@ def load_zones(path, width, height):
     """קורא את האזורים (באחוזים מהתמונה, 0 עד 100) וממיר לפיקסלים."""
     zones = json.loads(Path(path).read_text(encoding="utf-8"))
     return [[(x * width / 100, y * height / 100) for x, y in zones[name]] for name in ("road", "shoulder")]
+
+
+def species_name(label):
+    """Deepfaune קורא לרוב התנים "זאב", ולכן שניהם מקבלים שם אחד."""
+    return "jackal/wolf" if {"jackal", "wolf"} & set(label.lower().replace("_", " ").split()) else label
+
+
+def make_logic(road, shoulder, height, fps, window_seconds=1.0, min_approach=None):
+    window = max(4, round(window_seconds * fps))
+    return ApproachDetector(road, shoulder, window=window,
+                            min_points=min(window, max(4, round(DECIDE_SECONDS * fps))),
+                            min_approach=min_approach or height / 48,  # 10 פיקסלים בתמונה בגובה 480
+                            max_gap=round(2 * fps))
 
 
 def make_tracker(fps):
@@ -162,9 +176,7 @@ def run(video, zones, detect, out_dir="out", fps=10, window_seconds=1.0, min_app
         height, width = frame.shape[:2]
         if logic is None:
             road, shoulder = load_zones(zones, width, height)
-            logic = ApproachDetector(road, shoulder, window=max(4, round(window_seconds * fps)),
-                                     min_approach=min_approach or height / 48,  # 10 פיקסלים בתמונה בגובה 480
-                                     max_gap=round(2 * fps))
+            logic = make_logic(road, shoulder, height, fps, window_seconds, min_approach)
             writer = cv2.VideoWriter(str(out_dir / "result.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
 
         start = time.perf_counter()

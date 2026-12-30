@@ -32,6 +32,20 @@ class AlertLogicTest(unittest.TestCase):
         states = [detector.update({1: (x, 300)})[1] for x in range(0, 600, 30)]
         self.assertEqual(set(states), {"NEAR"})
 
+    def test_fast_animal_alerts_before_window_is_full(self):
+        detector = ApproachDetector(ROAD, SHOULDER, window=10, min_points=6)
+        states = [detector.update({1: (300, y)})[1] for y in range(320, 420, 10)]
+        self.assertEqual(states.index("APPROACHING"), 5)
+
+    def test_old_position_after_gap_does_not_count(self):
+        # החיה נעלמה, חזרה קרוב יותר ועומדת. התנועה הישנה לא אמורה ליצור התראה
+        detector = ApproachDetector(ROAD, SHOULDER, max_gap=20)
+        for _ in range(4):
+            detector.update({1: (300, 250)})
+        for _ in range(8):
+            detector.update({})
+        self.assertEqual({detector.update({1: (300, 350)})[1] for _ in range(6)}, {"NEAR"})
+
     def test_far_animal_is_safe(self):
         self.assertEqual(set(run(range(50, 190, 10))), {"SAFE"})
 

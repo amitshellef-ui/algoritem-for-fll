@@ -32,7 +32,7 @@ python run_video.py run video.mp4    # יוצר out/result.mp4 ו-out/events.csv
 ## מה עדיין לא נבדק
 - אין עדיין סרטון של חיה שנכנסת לכביש אמיתי. נבדק על סרטוני שועלים ותנים עם כביש דמיוני (פירוט ב-HANDOFF.md).
 - הספים (`--fps`, `--window-seconds`, `--min-approach`, `--confidence`) הם ניחוש וצריך לכייל על וידאו אמיתי.
-- MegaDetector מזהה "חיה". את המין מזהה Deepfaune, שמבלבל בין תן לזאב.
+- MegaDetector מזהה "חיה". את המין מזהה Deepfaune, שמבלבל בין תן לזאב, ולכן שניהם נקראים `jackal/wolf`.
 
 ## רכיבים ורישיונות
 - [MegaDetector V6](https://github.com/microsoft/MegaDetector), גרסה `MDV6-mit-yolov9-c`: MIT.

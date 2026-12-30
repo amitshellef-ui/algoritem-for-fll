@@ -34,12 +34,13 @@ def distance_to_polygon(point, polygon):
 class ApproachDetector:
     """מחזיר לכל חיה: SAFE, NEAR, APPROACHING (להתריע) או ON_ROAD (להתריע)."""
 
-    def __init__(self, road, shoulder, window=5, min_approach=10.0, max_gap=10):
+    def __init__(self, road, shoulder, window=5, min_approach=10.0, max_gap=10, min_points=None):
         self.road, self.shoulder = list(road), list(shoulder)
-        self.window = window              # כמה תצפיות משווים
+        self.window = window              # כמה פריימים אחורה מסתכלים
+        self.min_points = min_points or window  # כמה תצפיות צריך כדי להחליט. פחות = התראה מוקדמת יותר
         self.min_approach = min_approach  # בכמה פיקסלים המרחק צריך לקטון (מסנן רעידות)
         self.max_gap = max_gap            # אחרי כמה פריימים בלי החיה שוכחים אותה
-        self.history = defaultdict(lambda: deque(maxlen=window))
+        self.history = defaultdict(deque)  # לכל חיה: (מספר פריים, מרחק מהכביש)
         self.last_seen = {}
         self.frame = 0
 
@@ -54,12 +55,14 @@ class ApproachDetector:
         for track_id, point in animals.items():
             self.last_seen[track_id] = self.frame
             history = self.history[track_id]
-            history.append(distance_to_polygon(point, self.road))
+            history.append((self.frame, distance_to_polygon(point, self.road)))
+            while self.frame - history[0][0] >= self.window:  # לפי זמן, כי לא בכל פריים החיה נמצאת
+                history.popleft()
             if inside(point, self.road):
                 states[track_id] = "ON_ROAD"
             elif not inside(point, self.shoulder):
                 states[track_id] = "SAFE"
-            elif len(history) == self.window and self._approaching(list(history)):
+            elif len(history) >= self.min_points and self._approaching([d for _, d in history]):
                 states[track_id] = "APPROACHING"
             else:
                 states[track_id] = "NEAR"
