@@ -66,6 +66,8 @@ def sample(video, times, distances, sizes):
 
 def source(video):
     """מאיזה מאגר הסרטון. לכל מאגר יש אותו משקל באימון, כדי שהמאגר הגדול לא יקבע לבד."""
+    if video.startswith("sa_fari"):
+        return "SA-FARI"
     return video.split("_")[0] if "estler" in video or video.startswith("SOCRATES") else "MammAlps" if re.match(r"S\d_C", video) else "CVB"
 
 
