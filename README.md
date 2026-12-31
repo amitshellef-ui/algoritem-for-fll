@@ -7,18 +7,36 @@
 - `run_video.py` - מריץ את כל השרשרת על סרטון.
 - `scan_videos.py`, `analyze_scan.py` - סריקת תיקיית סרטונים, וכיול הספים על התוצאות.
 - `train_ena24.py` - בדיקה ואימון על תמונות ENA24.
-- `results/scan` - תוצאות הסריקה של סרטוני NESTLER, כדי לא להריץ שוב.
+- `background.py` - לומד להתעלם מעץ שנראה כמו חיה.
+- `results/scan` - תוצאות הסריקה של סרטוני NESTLER ו-SOCRATES, כדי לא להריץ שוב.
 - `HANDOFF.md` - מצב הפרויקט, על מה אומן ומה הצעד הבא. `sources.csv` - מקורות הנתונים.
 - `zones.json` - אזורי הכביש והשוליים, באחוזים מהתמונה (`[0, 0]` שמאל למעלה, `[100, 100]` ימין למטה).
 - `test_*.py` - בדיקות: תנועות מדומות וסרטונים מצוירים.
 
-## הרצה (Python 3.11 ומעלה)
+## להתחיל ניסויים במחשב (Windows)
+1. להתקין Python 3.12 מ-[python.org](https://www.python.org/downloads/). בהתקנה לסמן **Add python.exe to PATH**.
+2. להוריד [את הפרויקט כ-ZIP](https://github.com/amitshellef-ui/algoritem-for-fll/archive/refs/heads/main.zip) ולחלץ אותו.
+3. להיכנס לתיקייה שיש בה `run_video.py`, ללחוץ על שורת הכתובת למעלה, לכתוב `cmd` וללחוץ Enter.
+4. להריץ את הפקודות האלה, אחת אחרי השנייה:
 ```
-pip install -r requirements.txt
-python -m unittest -v
-python run_video.py grid video.mp4   # יוצר grid.jpg, ממנו קוראים את הנקודות ל-zones.json
-python run_video.py run video.mp4    # יוצר out/result.mp4 ו-out/events.csv
+python -m pip install -r requirements.txt
+python -m unittest
 ```
+בסוף צריך להופיע `OK`.
+
+5. להעתיק לתיקייה סרטון ממצלמה שלא זזה, ולקרוא לו `video.mp4`. ואז:
+```
+python run_video.py grid video.mp4               # יוצר grid.jpg: הסרטון עם רשת מספרים
+python run_video.py run video.mp4 --no-species   # הרצה ראשונה. מוריד מודל של 28MB
+python run_video.py run video.mp4                # גם שמות של חיות. מוריד עוד 1.2GB, ואיטי יותר
+```
+התוצאה: `out/result.mp4` (הסרטון עם ההתראות) ו-`out/events.csv` (הטבלה).
+
+**איפה הכביש:** פותחים את `grid.jpg`, קוראים את המספרים בפינות של הכביש, ורושמים אותם ב-`zones.json` (עם פנקס רשימות). כל פינה היא `[x, y]`. `road` הוא הכביש, `shoulder` הוא השטח שלידו.
+
+**ניסויים:** כביש בצד אחר של התמונה, `--simple-rule` (הכלל הישן במקום המודל), `--night` (לחיות כהות), `--confidence 0.4` (פחות זיהויים, אבל בטוחים יותר).
+
+המודל שמזהה צבי וגמל לא נמצא בגיטהאב. בלעדיו הם יקבלו שם של חיה דומה, וההתראה עובדת כרגיל.
 
 ## התוצאות ב-events.csv
 - `alerted_before_road` - התרענו לפני הכביש. `lead_seconds` הוא כמה שניות לפני.
