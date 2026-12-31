@@ -24,7 +24,7 @@ from train_ena24 import fit, guess
 CROPS, FEATURES, OUT = Path("data/crops"), Path("data/crop_features"), Path("out/species_israel.npz")
 ENA24 = {"Dog": "dog", "Red Fox": "fox", "Horse": "horse", "Domestic Cat": "cat", "American Crow": "bird", "Bird": "bird"}
 DEEPFAUNE = {"equid": "horse", "golden jackal": "jackal"}  # שמות של Deepfaune ששונים משלנו
-PER_SOURCE = 100
+PER_SOURCE = 10 ** 6  # בלי הגבלה: כל התמונות של כל חיה
 
 
 def save(frame, box, animal, source, group, number):
