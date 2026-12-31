@@ -12,6 +12,7 @@ import json
 import random
 import re
 import sys
+import zipfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -19,7 +20,7 @@ import cv2
 import numpy as np
 
 from run_video import new_species_name
-from train_ena24 import fit, guess
+from train_ena24 import guess
 
 CROPS, FEATURES, OUT = Path("data/crops"), Path("data/crop_features"), Path("out/species_israel.npz")
 ENA24 = {"Dog": "dog", "Red Fox": "fox", "Horse": "horse", "Domestic Cat": "cat", "American Crow": "bird", "Bird": "bird"}
@@ -91,6 +92,7 @@ def crops():
         if biggest:
             save(frame, biggest[:4], row["animal"], "inaturalist", f"user{row['observer']}", Path(row["path"]).stem)
 
+    farm()
     camera = lambda row: re.sub(r"[_-]?(img|IMG|JPG)?_?\d+$", "", Path(row["path"]).stem)
     by_animal = defaultdict(list)
     with open("data/raw/nacti/manifest.csv", encoding="utf-8") as f:
@@ -104,6 +106,24 @@ def crops():
             if best:
                 save(frame, best[:4], animal, "nacti", camera(row), n)
     print({d.name: len(list(d.glob("*.jpg"))) for d in sorted(CROPS.iterdir())})
+
+
+def farm():
+    """גמלים, פרות, עזים וכבשים מ-Mendeley (yolo.zip). אדם סימן את החיות, ולכן לא צריך MegaDetector."""
+    archive, animals, seen = Path("data/raw/herbivores/yolo.zip"), {"1": "camel", "2": "cow", "3": "goat", "4": "sheep"}, set()
+    if not archive.exists():
+        return
+    with zipfile.ZipFile(archive) as z:
+        for n, label in enumerate(sorted(i for i in z.namelist() if "/labels/" in i and i.endswith(".txt"))):
+            boxes = [b for b in map(str.split, z.read(label).decode().splitlines()) if len(b) == 5 and b[0] in animals]
+            original = Path(label).name.split("_")[0]  # לרוב התמונות יש גם עותקים מסובבים
+            if not boxes or original in seen:
+                continue
+            seen.add(original)
+            best = max(boxes, key=lambda b: float(b[3]) * float(b[4]))
+            frame = cv2.imdecode(np.frombuffer(z.read(label.replace("/labels/", "/images/")[:-3] + "jpg"), np.uint8), cv2.IMREAD_COLOR)
+            x, y, w, h = (float(v) * size for v, size in zip(best[1:], (*frame.shape[1::-1], *frame.shape[1::-1])))
+            save(frame, (x - w / 2, y - h / 2, x + w / 2, y + h / 2), animals[best[0]], "herbivores", original, n)
 
 
 def embed():
@@ -127,7 +147,9 @@ def embed():
 
 
 def train():
-    from run_video import HOOFED
+    from sklearn.linear_model import LogisticRegression  # pip install scikit-learn, רק לאימון
+
+    from run_video import ASK_OURS
 
     files = sorted(FEATURES.glob("*.npz"))
     data = [np.load(f) for f in files]
@@ -141,11 +163,18 @@ def train():
 
     def learn(chosen):
         mean, scale = x[chosen].mean(0), x[chosen].std() + 1e-9
-        return {"mean": mean, "scale": scale, "classes": np.array(classes),
-                "weights": fit((x[chosen] - mean) / scale / np.sqrt(x.shape[1]), y[chosen], len(classes))}
+        weight = np.zeros(chosen.sum())  # לכל חיה אותו משקל, ובתוך החיה לכל מאגר אותו משקל
+        name, source = np.array(names)[chosen], np.array(sources)[chosen]
+        for animal in set(name):
+            for origin in set(source[name == animal]):
+                same = (name == animal) & (source == origin)
+                weight[same] = 1 / same.sum() / len(set(source[name == animal]))
+        model = LogisticRegression(C=10, max_iter=400).fit((x[chosen] - mean) / scale / np.sqrt(x.shape[1]), y[chosen],
+                                                           sample_weight=weight * len(weight) / len(set(name)))
+        return {"mean": mean, "scale": scale, "classes": np.array(classes), "weights": np.r_[model.coef_.T, model.intercept_[None]]}
 
     ours, both = np.empty(len(y), dtype=object), ready.copy()
-    hoofed = {DEEPFAUNE.get(n, n) for n in HOOFED}
+    hoofed = {DEEPFAUNE.get(n, n) for n in ASK_OURS}
     for f in range(5):
         model, mine = learn(fold != f), np.flatnonzero(fold == f)
         ours[mine] = [classes[a] for a in guess((x[mine] - model["mean"]) / model["scale"] / np.sqrt(x.shape[1]), model["weights"])]
@@ -154,7 +183,9 @@ def train():
                 both[i] = new_species_name(x[i], model) or ready[i]
     print(f"{'חיה':10} כמות | Deepfaune עם סינון | האימון שלנו | ביחד (שלנו רק לצבי וגמל)")
     for name in classes:
-        mine = truth == name
+        mine = (truth == name) & (ready != "")  # תמונות שנוספו רק לאימון נשמרו בלי התשובה של Deepfaune
+        if not mine.any():
+            continue
         print(f"{name:10} {mine.sum():4} | " + " | ".join(f"{(a[mine] == name).mean():.0%}" for a in (ready, ours, both)),
               " טעויות ביחד:", {str(k): v for k, v in Counter(both[mine & (both != name)]).most_common(3)})
     OUT.parent.mkdir(exist_ok=True)

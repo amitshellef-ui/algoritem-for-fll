@@ -33,6 +33,7 @@ IN_ISRAEL = {"badger", "bird", "cat", "cow", "dog", "equid", "fallow deer", "fox
 DECIDE_SECONDS = 0.6  # אחרי כמה זמן שרואים חיה כבר מותר להתריע עליה
 NEW_MODEL = Path(__file__).with_name("out") / "species_israel.npz"  # נוצר ב-train_species.py
 HOOFED = {"fallow deer", "roe deer", "ibex", "cow", "equid", "sheep", "goat", "unknown"}  # כך Deepfaune קורא לצבי ולגמל
+ASK_OURS = HOOFED - {"sheep"}  # כש-Deepfaune אומר כבשה מאמינים לו: המודל שלנו מתבלבל בין כבשה חומה לצבי
 MISTAKES = HOOFED | {"wild boar", "dog", "gazelle", "camel"}  # כך Deepfaune קורא לפעמים לעורב בתמונה הראשונה
 LOOKS = (1, 3, 6, 11, 16)  # באילו פעמים שרואים את החיה בודקים איזו חיה זו (10 פעמים בשנייה)
 HOLD_SECONDS = 2  # הפס האדום נשאר דלוק לפחות 2 שניות, כדי שלא יהבהב
@@ -152,8 +153,8 @@ def best_in_israel(answers):
     return next(((name, confidence) for name, confidence in answers if name in IN_ISRAEL - IGNORED), ("unknown", 0.0))
 
 
-def new_species_name(vector, model, sure=0.3):
-    """"gazelle" או "camel" אם המודל שלנו בחר בהם בסיכוי של 30% לפחות, אחרת None."""
+def new_species_name(vector, model, sure=0.5):
+    """"gazelle" או "camel" אם המודל שלנו בחר בהם בסיכוי של 50% לפחות, אחרת None."""
     vector = vector / np.linalg.norm(vector)
     x = (vector - model["mean"]) / model["scale"] / np.sqrt(len(vector))
     scores = np.append(x, 1) @ model["weights"]
@@ -166,7 +167,7 @@ def new_species_name(vector, model, sure=0.3):
 def deepfaune():
     """מחזיר פונקציה: תמונה גזורה של חיה -> (שם המין, ביטחון). רק חיות שקיימות בישראל.
 
-    Deepfaune לא מכיר צבי וגמל. אם יש את המודל שלנו (NEW_MODEL), הוא נשאל כש-Deepfaune אומר חיה עם פרסות.
+    Deepfaune לא מכיר צבי וגמל. אם יש את המודל שלנו (NEW_MODEL), הוא נשאל כש-Deepfaune אומר חיה עם פרסות, חוץ מכבשה.
     """
     import sparrow_engine as spe
 
@@ -178,7 +179,7 @@ def deepfaune():
         cv2.imwrite(str(path), crop)
         answers = spe.classify(str(path), model=SPECIES_MODEL)[0].classifications
         name, confidence = best_in_israel([(a.label, a.confidence) for a in answers])
-        if ours and name in HOOFED:
+        if ours and name in ASK_OURS:
             from train_ena24 import bioclip
             name = new_species_name(np.asarray(bioclip([str(path)])[0], dtype=float), ours) or name
         return name, confidence
