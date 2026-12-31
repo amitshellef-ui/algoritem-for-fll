@@ -337,7 +337,8 @@ MammAlps 1,022 (גם מה שהיה קודם סרטוני בדיקה), CVB 446 (�
 
 ## מחברת Colab עם GPU (31.12.2026): `colab_train.ipynb`, המשתמש מריץ
 https://colab.research.google.com/github/amitshellef-ui/algoritem-for-fll/blob/main/colab_train.ipynb
-הקוד ב-`colab_job.py`. סורקת 248 סרטוני SA-FARI, מאמנת רשת (ResNet18) שמזהה לאן החיה פונה, ומורידה והופכת למספרים את כל תמונות הצבוע, הזאב, התן, הצבי והגמל. כל השלבים נבדקו כאן על מדגם קטן, בלי GPU. **על GPU ב-Colab: לא נבדק.**
+הקוד ב-`colab_job.py`. סורקת 248 סרטוני SA-FARI, מאמנת רשת (ResNet18) שמזהה לאן החיה פונה, ומורידה והופכת למספרים את כל תמונות הצבוע, הזאב, התן, הצבי והגמל. כל השלבים נבדקו כאן על מדגם קטן, בלי GPU. **על GPU ב-Colab: עוד לא עבד עד הסוף.**
+- ניסיון ראשון נעצר בשלב 2: `libnvjpeg major version 13 found; sparrow-engine-gpu requires CUDA 12`. תוקן: המנוע רץ בסביבה נפרדת (`/content/engine`) עם ספריות CUDA 12, והאימון ב-PyTorch של Colab. נבדק כאן שכל הספריות נמצאות, חוץ מהדרייבר של כרטיס המסך.
 - `result_1.zip`: סריקות (לשים ב-`out/scan/sa_fari`), `facing.onnx`, `facing_test.npz`. לבדוק את הרשת על השועלים, התנים והאיילים שלנו: היא לא ראתה אותם. להשוות ל-84%, 71%, 62%, ולחיה שעומדת (57%, ו-65% מהתנועה לבדה).
 - `result_2.zip`: `photo_features.npz` (שם = חיה__מספר תצפית) וקובצי `photos_*.json` עם הצלם והרישיון. לחלק לאימון ולבדיקה לפי צלם.
 

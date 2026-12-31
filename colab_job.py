@@ -1,5 +1,6 @@
 """העבודות הכבדות, ל-Colab עם GPU (colab_train.ipynb). אפשר להריץ שוב: ממשיכים מהמקום שנעצר.
 
+python colab_job.py check     # בדיקה שהמודלים באמת רצים על ה-GPU
 python colab_job.py photos    # רשימה והורדה של תמונות מ-iNaturalist
 python colab_job.py scan      # הורדה וסריקה של 248 סרטוני SA-FARI (רק ללימוד תנועה)
 python colab_job.py features  # גזירת החיה מכל תמונה והפיכתה ל-768 מספרים
@@ -19,6 +20,30 @@ PHOTOS, OUT = Path("data/colab_photos"), Path("out/colab")
 VIDEOS, SCANS = Path("data/raw/sa_fari"), Path("out/scan/sa_fari")
 BUCKET = "https://storage.googleapis.com/cxl-public-camera-trap/"
 SIZE = (192, 128)
+
+
+def check():
+    """מריץ את שני המודלים על תמונת רעש, ומוודא שזה מהיר כמו GPU."""
+    import time
+
+    import sparrow_engine as spe
+    from run_video import megadetector
+    from train_ena24 import bioclip
+
+    spe.init("cuda")
+    noise = np.random.default_rng(0).integers(0, 255, (720, 1280, 3), np.uint8)
+    file = Path("data/check.jpg")
+    file.parent.mkdir(exist_ok=True)
+    cv2.imwrite(str(file), noise)
+    detect = megadetector(0.1)
+    for name, work in (("מציאת חיות", lambda: detect(noise)), ("תמונה למספרים", lambda: bioclip([str(file)]))):
+        work()  # הפעם הראשונה איטית
+        start = time.time()
+        for _ in range(10):
+            work()
+        seconds = (time.time() - start) / 10
+        print(f"{name}: {seconds:.3f} שניות לתמונה, {spe.active_device()}", flush=True)
+        assert seconds < 0.3, "איטי מדי: כנראה לא רץ על ה-GPU"
 
 
 def photos():
@@ -238,4 +263,4 @@ def facing(rounds=12):
 
 
 if __name__ == "__main__":
-    {"photos": photos, "scan": scan, "features": features, "facing": facing}[sys.argv[1]]()
+    {"check": check, "photos": photos, "scan": scan, "features": features, "facing": facing}[sys.argv[1]]()
