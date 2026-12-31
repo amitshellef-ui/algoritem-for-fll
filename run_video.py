@@ -382,7 +382,7 @@ if __name__ == "__main__":
     p.add_argument("--min-approach", type=float, help="פיקסלים (ברירת מחדל: גובה התמונה חלקי 48)")
     p.add_argument("--simple-rule", action="store_true", help="הכלל הקודם במקום מודל החיזוי")
     p.add_argument("--tiles", action="store_true", help="מוצא גם חיות רחוקות וקטנות, אבל איטי פי 5")
-    p.add_argument("--zoom", action="store_true", help="מגדיל כל פעם חלק אחר מאזור הכביש, למציאת חיות רחוקות. איטי פי 2")
+    p.add_argument("--zoom", action="store_true", help="מגדיל כל פעם חלק אחר מאזור הכביש, למציאת חיות רחוקות. לא מומלץ: יותר התראות שווא, ראה HANDOFF.md")
     p.add_argument("--night", action="store_true", help="מחפש גם בתמונה מובהרת, לחיות כהות בלילה. איטי פי 2")
     p.add_argument("--no-species", action="store_true", help="בלי זיהוי המין (מהיר יותר)")
     p.add_argument("--confidence", type=float, default=0.2)
