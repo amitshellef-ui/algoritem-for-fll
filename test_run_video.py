@@ -146,12 +146,13 @@ class PipelineTest(unittest.TestCase):
         self.assertLessEqual({"dog", "wild boar", "golden jackal", "fox", "cow", "equid"}, IN_ISRAEL)
 
     def test_our_model_only_names_gazelle_and_camel(self):
+        sure = {"gazelle": 0.5, "camel": 0.5}
         model = {"mean": np.zeros(3), "scale": 1.0, "classes": np.array(["camel", "cow", "gazelle"]),
                  "weights": np.vstack([np.eye(3) * 20, np.zeros(3)])}
-        name = lambda *vector: new_species_name(np.array(vector, float), model)
+        name = lambda *vector: new_species_name(np.array(vector, float), model, sure)
         self.assertEqual([name(1, 0, 0), name(0, 1, 0), name(0, 0, 1)], ["camel", None, "gazelle"])
         model["weights"] = model["weights"] / 1000  # לא בטוח
-        self.assertEqual(new_species_name(np.array([0, 0, 1.0]), model, sure=0.5), None)
+        self.assertEqual(new_species_name(np.array([0, 0, 1.0]), model, sure), None)
 
     def test_learns_tree_but_not_animal_that_stands(self):
         tree, deer = (10, 10, 30, 50, 0.5), (60, 60, 90, 95, 0.9)

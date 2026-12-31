@@ -4,7 +4,7 @@ python train_species.py crops    # גוזר את החיות מ-ENA24, NACTI, NES
 python train_species.py embed    # הופך כל חיה למספרים בעזרת BioCLIP-2, ושומר את התשובה של Deepfaune
 python train_species.py train    # אימון ובדיקה: מצלמה או סרטון שהיו באימון לא מופיעים בבדיקה
 
-צבי, יעל וגמל מגיעים מ-iNaturalist (fetch_inaturalist.py). המודל מחובר למערכת רק בשביל צבי וגמל.
+צבי, יעל וגמל מגיעים מ-iNaturalist (fetch_inaturalist.py). המודל מחובר למערכת בשביל צבי, גמל, צבוע, תן וזאב (OURS ב-run_video.py).
 """
 import csv
 import hashlib
@@ -149,7 +149,7 @@ def embed():
 def train():
     from sklearn.linear_model import LogisticRegression  # pip install scikit-learn, רק לאימון
 
-    from run_video import ASK_OURS
+    from run_video import OURS
 
     files = sorted(FEATURES.glob("*.npz"))
     data = [np.load(f) for f in files]
@@ -174,14 +174,15 @@ def train():
         return {"mean": mean, "scale": scale, "classes": np.array(classes), "weights": np.r_[model.coef_.T, model.intercept_[None]]}
 
     ours, both = np.empty(len(y), dtype=object), ready.copy()
-    hoofed = {DEEPFAUNE.get(n, n) for n in ASK_OURS}
+    rules = {DEEPFAUNE.get(n, n): allowed for n, allowed in OURS.items()}
     for f in range(5):
         model, mine = learn(fold != f), np.flatnonzero(fold == f)
         ours[mine] = [classes[a] for a in guess((x[mine] - model["mean"]) / model["scale"] / np.sqrt(x.shape[1]), model["weights"])]
         for i in mine:
-            if ready[i] in hoofed:
-                both[i] = new_species_name(x[i], model) or ready[i]
-    print(f"{'חיה':10} כמות | Deepfaune עם סינון | האימון שלנו | ביחד (שלנו רק לצבי וגמל)")
+            if ready[i] in rules:
+                name = new_species_name(x[i], model, rules[ready[i]]) or ready[i]
+                both[i] = DEEPFAUNE.get(name, name)
+    print(f"{'חיה':10} כמות | Deepfaune עם סינון | האימון שלנו | ביחד (מה שמחובר)")
     for name in classes:
         mine = (truth == name) & (ready != "")  # תמונות שנוספו רק לאימון נשמרו בלי התשובה של Deepfaune
         if not mine.any():
