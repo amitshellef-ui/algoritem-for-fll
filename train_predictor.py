@@ -7,6 +7,7 @@ python train_predictor.py test  c.json d.json ...   # בדיקת predictor.json 
 אין כביש בסרטונים, ולכן מציירים על כל מסלול 144 כבישים דמיוניים: 16 כיוונים, 9 מרחקים.
 """
 import json
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -16,7 +17,7 @@ import numpy as np
 from analyze_scan import track
 from predictor import AHEAD, MAX_DISTANCE, SECONDS, WEIGHTS, features, should_alert
 
-THRESHOLD = 0.2  # מתריעים מ-20% סיכוי. נבחר כדי לתפוס כמו קודם, עם פחות התראות סתם
+THRESHOLD = 0.13  # נבחר כך שיהיו אותן התראות סתם כמו במודל הקודם (333 סרטונים, סף 0.2)
 
 
 def pairs(files):
@@ -63,17 +64,28 @@ def sample(video, times, distances, sizes):
             "x": np.array(x).reshape(-1, 12), "y": np.array(y, bool), "known": np.array(known, bool)}
 
 
+def source(video):
+    """מאיזה מאגר הסרטון. לכל מאגר יש אותו משקל באימון, כדי שהמאגר הגדול לא יקבע לבד."""
+    return video.split("_")[0] if "estler" in video or video.startswith("SOCRATES") else "MammAlps" if re.match(r"S\d_C", video) else "CVB"
+
+
 def fit(data, threshold=THRESHOLD, strength=1e-4, rounds=25):
     """רגרסיה לוגיסטית בשיטת ניוטון."""
     x = np.concatenate([p["x"][p["known"]] for p in data])
     y = np.concatenate([p["y"][p["known"]] for p in data]).astype(float)
-    mean, scale = x.mean(0), x.std(0) + 1e-9
+    names = np.concatenate([np.full(p["known"].sum(), source(p["video"]), dtype="U12") for p in data])
+    share = np.zeros(len(x))
+    for name in set(names):
+        share[names == name] = 1 / (names == name).sum()
+    share /= share.sum()
+    mean = share @ x
+    scale = np.sqrt(share @ (x - mean) ** 2) + 1e-9
     a, w = np.c_[(x - mean) / scale, np.ones(len(x))], np.zeros(x.shape[1] + 1)
     keep = strength * np.eye(len(w))
     keep[-1, -1] = 0
     for _ in range(rounds):
         p = 1 / (1 + np.exp(-np.clip(a @ w, -30, 30)))
-        w -= np.linalg.solve((a * (p * (1 - p))[:, None]).T @ a / len(x) + keep, a.T @ (p - y) / len(x) + keep @ w)
+        w -= np.linalg.solve((a * (share * p * (1 - p))[:, None]).T @ a + keep, a.T @ (share * (p - y)) + keep @ w)
     return {"mean": mean.tolist(), "scale": scale.tolist(), "weights": w[:-1].tolist(), "bias": float(w[-1]), "threshold": threshold}
 
 
