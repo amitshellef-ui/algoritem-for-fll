@@ -20,6 +20,7 @@ from trackers import ByteTrackTracker, DIoU
 from alert_logic import ApproachDetector
 from background import without_background
 from predictor import MAX_DISTANCE, SECONDS, Predictor
+from zoom import Zoom
 
 MODEL = "MDV6-mit-yolov9-c"  # MegaDetector V6, רישיון MIT. מזהה "חיה", לא את המין
 SPECIES_MODEL = "deepfaune-europe-v1-5"  # רישיון CC-BY-SA-4.0
@@ -381,6 +382,7 @@ if __name__ == "__main__":
     p.add_argument("--min-approach", type=float, help="פיקסלים (ברירת מחדל: גובה התמונה חלקי 48)")
     p.add_argument("--simple-rule", action="store_true", help="הכלל הקודם במקום מודל החיזוי")
     p.add_argument("--tiles", action="store_true", help="מוצא גם חיות רחוקות וקטנות, אבל איטי פי 5")
+    p.add_argument("--zoom", action="store_true", help="מגדיל כל פעם חלק אחר מאזור הכביש, למציאת חיות רחוקות. איטי פי 2")
     p.add_argument("--night", action="store_true", help="מחפש גם בתמונה מובהרת, לחיות כהות בלילה. איטי פי 2")
     p.add_argument("--no-species", action="store_true", help="בלי זיהוי המין (מהיר יותר)")
     p.add_argument("--confidence", type=float, default=0.2)
@@ -392,7 +394,11 @@ if __name__ == "__main__":
         detect = without_blur(megadetector(args.confidence))
         if args.night:
             detect = brightened(detect)
-        detect = without_background(tiled(detect) if args.tiles else detect, args.zones)
+        if args.zoom:
+            detect = Zoom(detect, args.zones)
+        elif args.tiles:
+            detect = tiled(detect)
+        detect = without_background(detect, args.zones)
         rows, speed = run(args.video, args.zones, detect, args.out,
                           args.fps, args.window_seconds, args.min_approach,
                           None if args.no_species else deepfaune(), not args.simple_rule)

@@ -9,6 +9,7 @@ import numpy as np
 
 from background import learn, without_background
 from run_video import IN_ISRAEL, SpeciesVoter, best_in_israel, brightened, new_species_name, run, species_name, tiled, without_blur
+from zoom import Zoom, places
 
 ZONES = Path(__file__).with_name("zones.json")  # בתמונה בגובה 480: כביש מ-y=398, שוליים מ-y=202
 FPS, SECONDS = 30, 5
@@ -96,6 +97,37 @@ class PipelineTest(unittest.TestCase):
     def test_tiles_find_each_animal_once(self):
         row = self.one(lambda t: (300, 220 + 45 * t), find=tiled(find_brown))
         self.assertEqual(row["result"], "alerted_before_road")
+
+    def test_zoom_finds_far_animal_and_stays_on_it(self):
+        zones = {"road": [[0, 60], [100, 60], [100, 70], [0, 70]], "shoulder": [[0, 40], [100, 40], [100, 60], [0, 60]]}
+        frame, crops = np.zeros((1080, 1920, 3), np.uint8), []
+        frame[500:520, 1500:1530] = 255
+
+        def only_close(image):  # רואה את החיה רק בתמונה מוגדלת
+            if image.shape[1] == 1920:
+                return [(100, 100, 300, 300, 0.9)]
+            ys, xs = np.nonzero(image[..., 0])
+            crops.append(bool(len(xs)))
+            return [(xs.min(), ys.min(), xs.max() + 1, ys.max() + 1, 0.8)] if len(xs) else []
+
+        zoom = Zoom(only_close, zones)
+        seen = [zoom(frame) for _ in range(20)]
+        self.assertIn((1500, 500, 1530, 520, 0.8), seen[-1] + seen[-2])
+        first = crops.index(True)
+        self.assertLess(first, len(zoom.places))
+        self.assertGreaterEqual(np.mean(crops[first:]), 0.6)
+        self.assertTrue(all(len(f) <= 2 and (100, 100, 300, 300, 0.9) in f for f in seen))
+
+    def test_zoom_does_not_duplicate_or_cut_animals(self):
+        zones = {"road": [[0, 0], [100, 0], [100, 100], [0, 100]], "shoulder": [[0, 0], [1, 0], [1, 1]]}
+        big = lambda im: [(600, 300, 900, 700, 0.5)] if im.shape[1] == 1920 else [(0, 100, 200, 400, 0.9), (50, 50, 639, 600, 0.9)]
+        zoom, frame = Zoom(big, zones), np.zeros((1080, 1920, 3), np.uint8)
+        zoom(frame)
+        self.assertEqual(len(places(1920, 1080, [[(0, 0), (1920, 0), (1920, 1080), (0, 1080)]])), 8)
+        zoom.next, zoom.target = 1, None  # ריבוע באמצע: שני המלבנים נחתכו בגבול
+        self.assertEqual(zoom(frame), [(600, 300, 900, 700, 0.5)])
+        small = np.zeros((480, 640, 3), np.uint8)
+        self.assertEqual(len(Zoom(lambda im: [(1, 1, 9, 9, 0.9)], zones)(small)), 1)
 
     def test_birds_do_not_alert(self):
         row = self.one(lambda t: (300, 220 + 45 * t), classify=lambda crop: ("bird", 0.9))
