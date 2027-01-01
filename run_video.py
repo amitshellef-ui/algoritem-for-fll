@@ -19,6 +19,7 @@ from trackers import ByteTrackTracker, DIoU
 
 from alert_logic import ApproachDetector
 from background import without_background
+from memory import WEAKEST, Memory
 from predictor import MAX_DISTANCE, SECONDS, Predictor
 from zoom import Zoom
 
@@ -201,6 +202,15 @@ def species_name(label):
     return "jackal/wolf" if {"jackal", "wolf"} & set(label.lower().replace("_", " ").split()) else label
 
 
+def feet(box):
+    """נקודת הרגליים: אמצע התחתית של המלבן."""
+    return (box[0] + box[2]) / 2, box[3]
+
+
+def feet_before(past):
+    return {i: [(ago, feet(box)) for ago, box in boxes] for i, boxes in past.items()}
+
+
 def make_logic(road, shoulder, height, fps, window_seconds=1.0, min_approach=None):
     window = max(4, round(window_seconds * fps))
     return ApproachDetector(road, shoulder, window=window,
@@ -244,7 +254,8 @@ def summarize(tracks):
     return rows
 
 
-def run(video, zones, detect, out_dir="out", fps=10, window_seconds=1.0, min_approach=None, classify=None, predict=True):
+def run(video, zones, detect, out_dir="out", fps=10, window_seconds=1.0, min_approach=None, classify=None, predict=True,
+        confidence=0.2):
     capture = cv2.VideoCapture(str(video))
     if not capture.isOpened():
         raise SystemExit(f"לא הצלחתי לפתוח את הסרטון: {video}")
@@ -255,7 +266,7 @@ def run(video, zones, detect, out_dir="out", fps=10, window_seconds=1.0, min_app
     out_dir.mkdir(parents=True, exist_ok=True)
 
     writer = logic = None
-    tracker = make_tracker(fps)
+    tracker, memory = make_tracker(fps), Memory(fps)
     species = SpeciesVoter(classify) if classify else None
     tracks, trails, processed, index, detect_time, danger_until = {}, {}, 0, -1, 0.0, 0
     while True:
@@ -275,11 +286,11 @@ def run(video, zones, detect, out_dir="out", fps=10, window_seconds=1.0, min_app
         start = time.perf_counter()
         boxes = np.array(detect(frame), dtype=np.float32).reshape(-1, 5)
         detect_time += time.perf_counter() - start
-        tracked = tracker.update(sv.Detections(xyxy=boxes[:, :4], confidence=boxes[:, 4],
-                                               class_id=np.zeros(len(boxes), dtype=int)))
+        sure = boxes[boxes[:, 4] >= confidence]  # הזיהויים החלשים הולכים רק לזיכרון
+        tracked = tracker.update(sv.Detections(xyxy=sure[:, :4], confidence=sure[:, 4], class_id=np.zeros(len(sure), dtype=int)))
         animals = {int(i): box for i, box in zip(tracked.tracker_id, tracked.xyxy) if i >= 0}
-        # נקודת הרגליים: אמצע התחתית של המלבן
-        states = logic.update({i: ((b[0] + b[2]) / 2, b[3], b[3] - b[1]) for i, b in animals.items()})
+        past = memory.update(boxes, animals) if predict else {}
+        states = logic.update({i: (*feet(b), b[3] - b[1]) for i, b in animals.items()}, feet_before(past))
 
         if species:
             species.update(frame, animals)
@@ -395,7 +406,7 @@ if __name__ == "__main__":
         grid(args.video)
         print("נשמר grid.jpg")
     else:
-        detect = without_blur(megadetector(args.confidence))
+        detect = without_blur(megadetector(min(args.confidence, WEAKEST)))
         if args.night:
             detect = brightened(detect)
         if args.zoom:
@@ -405,7 +416,7 @@ if __name__ == "__main__":
         detect = without_background(detect, args.zones)
         rows, speed = run(args.video, args.zones, detect, args.out,
                           args.fps, args.window_seconds, args.min_approach,
-                          None if args.no_species else deepfaune(), not args.simple_rule)
+                          None if args.no_species else deepfaune(), not args.simple_rule, args.confidence)
         for row in rows:
             print(row)
         print(speed)

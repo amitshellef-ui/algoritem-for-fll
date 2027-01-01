@@ -46,8 +46,11 @@ class ApproachDetector:
         self.last_seen = {}
         self.frame = 0
 
-    def update(self, animals):
-        """animals: {track_id: (x, y)} או (x, y, גובה החיה), של הפריים הנוכחי."""
+    def update(self, animals, past=None):
+        """animals: {track_id: (x, y)} או (x, y, גובה החיה), של הפריים הנוכחי.
+
+        past: {track_id: [(לפני כמה פריימים, (x, y)), ...]} לחיות חדשות שמצאנו להן עבר (memory.py).
+        """
         self.frame += 1
         for track_id, seen in list(self.last_seen.items()):
             if self.frame - seen > self.max_gap:
@@ -57,6 +60,8 @@ class ApproachDetector:
         for track_id, (*point, size) in ((i, (*p, 0) if len(p) == 2 else p) for i, p in animals.items()):
             self.last_seen[track_id] = self.frame
             history = self.history[track_id]
+            if not history and past:
+                history.extend((self.frame - ago, distance_to_polygon(before, self.road)) for ago, before in past.get(track_id, ()))
             history.append((self.frame, distance_to_polygon(point, self.road)))
             while self.frame - history[0][0] >= self.window:  # לפי זמן, כי לא בכל פריים החיה נמצאת
                 history.popleft()

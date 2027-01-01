@@ -14,10 +14,10 @@ from pathlib import Path
 
 import numpy as np
 
-from analyze_scan import track
+from analyze_scan import remember, track
 from predictor import AHEAD, MAX_DISTANCE, SECONDS, WEIGHTS, features, should_alert
 
-THRESHOLD = 0.13  # נבחר כך שיהיו אותן התראות סתם כמו במודל הקודם (333 סרטונים, סף 0.2)
+THRESHOLD = 0.18  # נבחר כך שיהיו בערך אותן התראות סתם כמו לפני memory.py (סף 0.13)
 
 
 def pairs(files):
@@ -26,42 +26,51 @@ def pairs(files):
     for path in files:
         scan = json.loads(Path(path).read_text())
         width, height = scan["size"]
-        ratio, tracks = width / height, defaultdict(list)
-        for n, animals in enumerate(track(scan)):
+        ratio, tracks, before, tracked = width / height, defaultdict(list), {}, track(scan)
+        for n, (animals, past) in enumerate(zip(tracked, remember(scan, tracked))):
+            for i, boxes in past.items():
+                before[i] = np.array([((n - ago) / scan["fps"], x / height, y / height) for ago, (x, y) in boxes]).reshape(-1, 3)
             for i, b in animals.items():
                 tracks[i].append((n / scan["fps"], (b[0] + b[2]) / 2 / height, b[3] / height, (b[3] - b[1]) / height))
-        for points in tracks.values():
-            points = np.array(points)
+        for i, points in tracks.items():
+            points, old, roads = np.array(points), before[i], []
             if len(points) < 6:
                 continue
             for angle in np.arange(16) * np.pi / 8:
                 side = np.array([np.cos(angle), np.sin(angle)])
                 corners = np.array([(0, 0), (ratio, 0), (0, 1), (ratio, 1)]) @ side
                 for share in np.linspace(0.1, 0.9, 9):
-                    d = corners.min() + share * (corners.max() - corners.min()) - points[:, 1:3] @ side
+                    line = corners.min() + share * (corners.max() - corners.min())
+                    d = line - points[:, 1:3] @ side
                     if d[0] > 0 and d.min() <= MAX_DISTANCE:
-                        result.append(sample(Path(path).stem, points[:, 0], d, points[:, 3]))
+                        roads.append((d, line - old[:, 1:] @ side))
+            result += samples(Path(path).stem, points[:, 0], points[:, 3], old[:, 0], roads) if roads else []
     return result
 
 
-def sample(video, times, distances, sizes):
-    # כניסה = לפחות 2 מתוך 3 תצפיות רצופות על הכביש, כדי שקפיצה של פריים אחד לא תיחשב
-    on = distances <= 0
-    entry = next((k for k in np.flatnonzero(on) if on[k:k + 3].sum() >= 2), None)
-    enters = None if entry is None else times[entry]
-    x, y, known, when = [], [], [], []
-    for k in range(len(times) if entry is None else entry):
-        if 0 < distances[k] <= MAX_DISTANCE:
-            start = np.searchsorted(times, times[k] - SECONDS + 1e-6)
-            row = features(times[start:k + 1], distances[start:k + 1], sizes[k])
-            if row is not None:
-                soon = enters is not None and enters - times[k] <= AHEAD
-                x.append(row)
-                y.append(soon)
-                known.append(soon or times[-1] - times[k] >= AHEAD)  # אם החיה נעלמה קודם, אין תשובה ולא לומדים מזה
-                when.append(times[k])
-    return {"video": video, "times": times, "distances": distances, "enters": enters, "when": np.array(when),
-            "x": np.array(x).reshape(-1, 12), "y": np.array(y, bool), "known": np.array(known, bool)}
+def samples(video, times, sizes, old_times, roads):
+    """מסלול אחד מול כל הכבישים. roads: [(המרחקים במסלול, המרחקים בעבר שמצא memory.py)]."""
+    result = []
+    for distances, _ in roads:
+        # כניסה = לפחות 2 מתוך 3 תצפיות רצופות על הכביש, כדי שקפיצה של פריים אחד לא תיחשב
+        on = distances <= 0
+        entry = next((k for k in np.flatnonzero(on) if on[k:k + 3].sum() >= 2), None)
+        result.append({"video": video, "times": times, "distances": distances, "entry": entry,
+                       "enters": None if entry is None else times[entry], "x": [], "when": []})
+    all_times, every = np.r_[old_times, times], np.array([np.r_[old, now] for now, old in roads])
+    for k in range(len(times)):
+        end = len(old_times) + k + 1
+        mine = [i for i, p in enumerate(result) if (p["entry"] is None or k < p["entry"]) and 0 < every[i, end - 1] <= MAX_DISTANCE]
+        start = np.searchsorted(all_times, times[k] - SECONDS + 1e-6)
+        rows = features(all_times[start:end], every[mine, start:end], sizes[k]) if mine else None
+        for i, row in zip(mine, [] if rows is None else rows):
+            result[i]["x"].append(row)
+            result[i]["when"].append(times[k])
+    for p in result:
+        p["x"], p["when"] = np.array(p["x"], np.float32).reshape(-1, 12), np.array(p["when"])
+        p["y"] = np.zeros(len(p["when"]), bool) if p["enters"] is None else p["enters"] - p["when"] <= AHEAD
+        p["known"] = p["y"] | (times[-1] - p["when"] >= AHEAD)  # אם החיה נעלמה קודם, אין תשובה ולא לומדים מזה
+    return result
 
 
 def source(video):
