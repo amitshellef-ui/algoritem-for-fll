@@ -21,6 +21,8 @@ from alert_logic import ApproachDetector
 from background import without_background
 from memory import WEAKEST, Memory
 from predictor import MAX_DISTANCE, SECONDS, Predictor
+from still import Still
+from wide import model_path, wide_detector
 from zoom import Zoom
 
 MODEL = "MDV6-mit-yolov9-c"  # MegaDetector V6, רישיון MIT. מזהה "חיה", לא את המין
@@ -52,11 +54,13 @@ def ensure_model(name):
         spe.download_model(name)
 
 
-def megadetector(min_confidence=0.2):
-    """מחזיר פונקציה: תמונה -> [(x1, y1, x2, y2, ביטחון)] של חיות בלבד."""
+def megadetector(min_confidence=0.2, wide=False):
+    """מחזיר פונקציה: תמונה -> [(x1, y1, x2, y2, ביטחון)] של חיות בלבד. wide: התמונה בצורת הסרטון (wide.py)."""
     import sparrow_engine as spe
 
     ensure_model(MODEL)
+    if wide:
+        return wide_detector(model_path(MODEL), min_confidence)
 
     def detect(frame):
         height, width = frame.shape[:2]
@@ -266,7 +270,7 @@ def run(video, zones, detect, out_dir="out", fps=10, window_seconds=1.0, min_app
     out_dir.mkdir(parents=True, exist_ok=True)
 
     writer = logic = None
-    tracker, memory = make_tracker(fps), Memory(fps)
+    tracker, memory, still = make_tracker(fps), Memory(fps), Still(fps)
     species = SpeciesVoter(classify) if classify else None
     tracks, trails, processed, index, detect_time, danger_until = {}, {}, 0, -1, 0.0, 0
     while True:
@@ -291,6 +295,9 @@ def run(video, zones, detect, out_dir="out", fps=10, window_seconds=1.0, min_app
         animals = {int(i): box for i, box in zip(tracked.tracker_id, tracked.xyxy) if i >= 0}
         past = memory.update(boxes, animals) if predict else {}
         states = logic.update({i: (*feet(b), b[3] - b[1]) for i, b in animals.items()}, feet_before(past))
+        if predict:  # על דבר שלא זז לא מתריעים באדום
+            fixed = still.update(boxes, animals)
+            states = {i: "NEAR" if state == "APPROACHING" and i in fixed else state for i, state in states.items()}
 
         if species:
             species.update(frame, animals)
@@ -399,6 +406,7 @@ if __name__ == "__main__":
     p.add_argument("--tiles", action="store_true", help="מוצא גם חיות רחוקות וקטנות, אבל איטי פי 5")
     p.add_argument("--zoom", action="store_true", help="מגדיל כל פעם חלק אחר מאזור הכביש, למציאת חיות רחוקות. לא מומלץ: יותר התראות שווא, ראה HANDOFF.md")
     p.add_argument("--night", action="store_true", help="מחפש גם בתמונה מובהרת, לחיות כהות בלילה. איטי פי 2")
+    p.add_argument("--square", action="store_true", help="הגלאי הקודם, על תמונה ריבועית של 640")
     p.add_argument("--no-species", action="store_true", help="בלי זיהוי המין (מהיר יותר)")
     p.add_argument("--confidence", type=float, default=0.2)
     args = parser.parse_args()
@@ -406,7 +414,7 @@ if __name__ == "__main__":
         grid(args.video)
         print("נשמר grid.jpg")
     else:
-        detect = without_blur(megadetector(min(args.confidence, WEAKEST)))
+        detect = without_blur(megadetector(min(args.confidence, WEAKEST), wide=not args.square))
         if args.night:
             detect = brightened(detect)
         if args.zoom:

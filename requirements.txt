@@ -1,2 +1,3 @@
 sparrow-engine>=0.1.34
 trackers>=2.7.2
+onnx>=1.16

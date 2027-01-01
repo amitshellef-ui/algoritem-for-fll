@@ -1,6 +1,7 @@
 """מריץ MegaDetector על תיקיית סרטונים ושומר את הזיהויים ל-JSON, כדי לכייל ספים בלי להריץ את המודל שוב.
 
-python scan_videos.py data/raw/nestler/Jackals out/scan/jackals
+python scan_videos.py data/raw/nestler/Jackals out/scan/jackals            # הגלאי הרחב, כמו במערכת
+python scan_videos.py data/raw/nestler/Jackals out/scan/jackals --square   # הגלאי הקודם, 640 על 640
 """
 import json
 import sys
@@ -26,7 +27,7 @@ def scan(video, detect, fps=10):
 if __name__ == "__main__":
     source, target = map(Path, sys.argv[1:3])
     target.mkdir(parents=True, exist_ok=True)
-    detect = megadetector(0.1)
+    detect = megadetector(0.1, wide="--square" not in sys.argv)
     for video in sorted(p for p in source.rglob("*") if p.suffix.lower() in (".mov", ".mp4", ".avi")):
         result = target / f"{video.stem}.json"
         if not result.exists():

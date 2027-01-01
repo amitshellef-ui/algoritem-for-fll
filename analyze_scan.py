@@ -16,6 +16,7 @@ import supervision as sv
 
 from memory import Memory
 from run_video import SpeciesVoter, deepfaune, feet, feet_before, make_logic, make_predictor_logic, make_tracker, summarize
+from still import Still
 
 # (כביש, שוליים) באחוזים מהתמונה
 ROADS = {
@@ -42,7 +43,13 @@ def remember(scan, frames):
     return [feet_before(memory.update(boxes, animals)) for boxes, animals in zip(scan["frames"], frames)]
 
 
-def alerts(scan, frames, road, shoulder, window_seconds=1.0, approach=1 / 48, predict=False, past=None):
+def not_moving(scan, frames):
+    """המספרים של מה שלא זז, לכל פריים (still.py)."""
+    still = Still(scan["fps"])
+    return [still.update(boxes, animals) for boxes, animals in zip(scan["frames"], frames)]
+
+
+def alerts(scan, frames, road, shoulder, window_seconds=1.0, approach=1 / 48, predict=False, past=None, fixed=None):
     width, height = scan["size"]
     fps = scan["fps"]
     pixels = lambda polygon: [(x * width / 100, y * height / 100) for x, y in polygon]
@@ -51,6 +58,8 @@ def alerts(scan, frames, road, shoulder, window_seconds=1.0, approach=1 / 48, pr
     tracks = {}
     for n, animals in enumerate(frames):
         for i, state in logic.update({i: (*feet(b), b[3] - b[1]) for i, b in animals.items()}, past and past[n]).items():
+            if state == "APPROACHING" and fixed and i in fixed[n]:
+                state = "NEAR"
             t = tracks.setdefault(i, {"first_seen": n / fps, "first_state": state, "near": None, "alert": None, "road": None})
             if state in ("NEAR", "APPROACHING") and t["near"] is None:
                 t["near"] = n / fps
@@ -77,8 +86,9 @@ def main(folder, with_species):
     print(f"{len(scans)} סרטונים, חיה נמצאה ב-{sum(s > 0 for s in seen)}. "
           f"מסלולים: {sum(len({i for f in frames for i in f}) for frames in tracked)}")
     pasts = [remember(scan, frames) for scan, frames in zip(scans, tracked)]
-    show("מודל החיזוי", [r for scan, frames, past in zip(scans, tracked, pasts) for road, shoulder in ROADS.values()
-                        for r in alerts(scan, frames, road, shoulder, predict=True, past=past)])
+    stills = [not_moving(scan, frames) for scan, frames in zip(scans, tracked)]
+    show("מודל החיזוי", [r for scan, frames, past, fixed in zip(scans, tracked, pasts, stills) for road, shoulder in ROADS.values()
+                        for r in alerts(scan, frames, road, shoulder, predict=True, past=past, fixed=fixed)])
     for window, approach in ((0.5, 1 / 48), (1.0, 1 / 96), (1.0, 1 / 48), (1.0, 1 / 24), (2.0, 1 / 48)):
         rows = [r for scan, frames in zip(scans, tracked) for road, shoulder in ROADS.values()
                 for r in alerts(scan, frames, road, shoulder, window, approach)]
