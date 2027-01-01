@@ -1,18 +1,24 @@
-"""העבודות של colab_safari.ipynb: עוד 3,000 סרטוני SA-FARI, עוד תמונות, והשוואת מודלים בלילה. אפשר להריץ שוב: ממשיכים מהמקום שנעצר.
+"""העבודות של colab_safari.ipynb: עוד סרטוני SA-FARI, עוד תמונות, והשוואת מודלים בלילה.
 
-python colab_more.py videos 1   # חלק 1 מתוך 6: 500 סרטונים. הסרטון נמחק אחרי הסריקה
-python colab_more.py photos     # הורדת תמונות של חיות שיש לנו מהן מעט
-python colab_more.py features   # גזירת החיה מכל תמונה, השם ש-Deepfaune נותן, ו-768 מספרים
+כל תוצאה נשמרת מיד ב-FLL_STORE (תיקייה ב-Google Drive), ולכן אפשר להריץ שוב גם על מחשב חדש: ממשיכים מהמקום שנעצר.
+
+python colab_more.py videos 3   # חלק 3 מתוך 6: 500 סרטונים. הסרטון עצמו נמחק אחרי הסריקה
+python colab_more.py photos     # תמונות של חיות שיש לנו מהן מעט: הורדה, גזירה, השם של Deepfaune ו-768 מספרים
 python colab_more.py night      # שלושה מודלים שמוצאים חיות, על אותן תמונות לילה
+python colab_more.py pack       # הכול לקובץ אחד, results_for_claude.zip
 """
 import base64
 import hashlib
+import io
 import json
+import os
 import queue
 import sys
 import threading
 import time
 import urllib.parse
+import zipfile
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -22,8 +28,10 @@ import numpy as np
 from colab_job import BUCKET
 
 LIST, DONE, PART = Path("results/sa_fari_videos_2.txt"), Path("results/sa_fari_done.txt"), 500
-VIDEOS, SCANS, ANIMALS, NIGHT = Path("data/raw/sa_fari"), Path("out/more/scan"), Path("out/more/animals"), Path("out/more/night")
-PHOTOS, PHOTO_OUT = Path("data/more_photos"), Path("out/more/photos")
+STORE = Path(os.environ.get("FLL_STORE", "out/more"))  # כאן נשמר הכול
+SCANS, PHOTO_OUT = STORE / "videos", STORE / "photos"  # בתיקיית הסרטונים: קובץ zip קטן לכל סרטון
+VIDEOS, WORK = Path("data/raw/sa_fari"), Path("data/more")  # זמני, על המחשב של Colab
+AHEAD = 12  # כמה סרטונים מורידים מראש
 DETECTORS = ["MDV6-mit-yolov9-c", "MDV6-mit-yolov9-e", "MDV6-apa-rtdetr-e"]  # הראשון הוא מה שיש היום. רישיונות MIT, MIT, Apache
 NIGHT_LIMIT, LOOKS = 700, 3
 OLD_WORLD = {"place_id": "97391,97395"}  # אירופה ואסיה
@@ -35,11 +43,43 @@ MORE = [  # מין, השם אצלנו, כמה תצפיות לכל היותר, ת
     ("Herpestes ichneumon", "mongoose", 800, {"quality_grade": "research"})]
 
 
+def save(path, data):
+    """כותב קובץ שלם או כלום: אם המחשב נעלם באמצע, לא נשאר חצי קובץ בשם האמיתי."""
+    partial = path.with_suffix(".part")
+    for attempt in range(4):
+        try:
+            partial.write_bytes(data)
+            partial.replace(path)
+            return
+        except OSError as error:  # Drive לפעמים לא עונה לרגע
+            if attempt == 3:
+                raise
+            print("השמירה נכשלה, מנסים שוב:", error, flush=True)
+            time.sleep(10 * (attempt + 1))
+
+
+def packed(files):
+    """{שם: תוכן} -> קובץ zip."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return buffer.getvalue()
+
+
+def jpg(image, quality=90):
+    return cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])[1].tobytes()
+
+
+def npz(**arrays):
+    buffer = io.BytesIO()
+    np.savez(buffer, **arrays)
+    return buffer.getvalue()
+
+
 def get(line):
     name, md5 = line.split("\t")
     path = VIDEOS / f"{name.split('/')[-1]}.mp4"
-    if (SCANS / f"{path.stem}.json").exists():
-        return path
     from fetch_inaturalist import read
     try:
         data = read(BUCKET + urllib.parse.quote(name), tries=4)
@@ -92,25 +132,26 @@ def videos(part):
     from run_video import megadetector
     from train_ena24 import bioclip
 
-    for folder in (VIDEOS, SCANS, ANIMALS, NIGHT):
+    for folder in (VIDEOS, SCANS, WORK):
         folder.mkdir(parents=True, exist_ok=True)
-    done = set(DONE.read_text().split()) if DONE.exists() else set()
-    lines = [line for line in LIST.read_text().splitlines()[(part - 1) * PART:part * PART] if line.split("\t")[0].split("/")[-1] not in done]
-    lines = [line for line in lines if not (SCANS / f"{line.split(chr(9))[0].split('/')[-1]}.json").exists()]
-    detect, start, crop_file = megadetector(0.1), time.time(), Path(f"data/more_crop_{part}.jpg")
-    with ThreadPoolExecutor(6) as pool, ThreadPoolExecutor(1) as opener:
-        waiting = [pool.submit(get, line) for line in lines]
-        following, failed = None, 0
-        for n in range(len(lines)):
-            path = waiting[n].result()
-            if path:
-                info, frames = following.result() if following else decode(path)
+    saved = {p.stem for p in SCANS.glob("*.zip")} | (set(DONE.read_text().split()) if DONE.exists() else set())
+    everything = LIST.read_text().splitlines()[(part - 1) * PART:part * PART]
+    lines = [line for line in everything if line.split("\t")[0].split("/")[-1] not in saved]
+    print(f"חלק {part}: {len(everything) - len(lines)} כבר שמורים, נשארו {len(lines)}", flush=True)
+    detect, start, failed = megadetector(0.1), time.time(), 0
+    with ThreadPoolExecutor(4) as pool:
+        waiting, rest, following = deque(), iter(lines), None
+        for n in range(1, len(lines) + 1):
+            while len(waiting) < AHEAD and (line := next(rest, None)):
+                waiting.append(pool.submit(get, line))
+            path = waiting.popleft().result()
+            info, frames = (following or decode(path)) if path else (None, None)
             following = None
-            if n + 1 < len(lines) and waiting[n + 1].done() and waiting[n + 1].result():
-                following = opener.submit(decode, waiting[n + 1].result())  # הסרטון הבא נפתח כבר עכשיו
+            if waiting and waiting[0].done() and waiting[0].result():
+                following = decode(waiting[0].result())  # הסרטון הבא נפתח כבר עכשיו
             if path:
                 try:
-                    one(path, info, frames, detect, bioclip, crop_file)
+                    one(path, info, frames, detect, bioclip)
                     failed = 0
                 except Exception as error:  # סרטון אחד פגום לא עוצר הכול
                     print("לא נסרק:", path.stem, str(error)[:200], flush=True)
@@ -118,12 +159,14 @@ def videos(part):
                     if failed == 5:
                         raise  # 5 ברצף: הבעיה היא לא בסרטון
                 path.unlink(missing_ok=True)
-            if (n + 1) % 20 == 0 or n + 1 == len(lines):
-                left = (time.time() - start) / (n + 1) * (len(lines) - n - 1) / 60
-                print(f"חלק {part}: {n + 1} מתוך {len(lines)} סרטונים, נשארו בערך {left:.0f} דקות לחלק הזה", flush=True)
+            if n % 10 == 0 or n == len(lines):
+                left = (time.time() - start) / n * (len(lines) - n) / 60
+                print(f"חלק {part}: {len(everything) - len(lines) + n} מתוך {len(everything)} סרטונים, "
+                      f"נשארו בערך {left:.0f} דקות לחלק הזה", flush=True)
 
 
-def one(path, info, frames, detect, bioclip, crop_file):
+def one(path, info, frames, detect, bioclip):
+    """סורק סרטון אחד, ושומר קובץ אחד: scan.json, ואם יש חיה או שזה לילה גם animals.npz, animal.jpg ו-night.jpg."""
     found, best, gray, keep = [], [], [], None
     pick = int(hashlib.md5(path.stem.encode()).hexdigest(), 16) % 50  # תמונה קבועה מראש, כדי שגם תמונות בלי זיהוי ייבדקו
     while (frame := frames.get()) is not None:
@@ -134,26 +177,23 @@ def one(path, info, frames, detect, bioclip, crop_file):
             small = cv2.resize(frame, (160, 90)).astype(int)
             gray.append(np.abs(small.max(2) - small.min(2)).mean() < 6)
         if n == pick or keep is None:
-            keep = (n, frame)
+            keep = frame
         for x1, y1, x2, y2, sure in boxes:
             if sure >= 0.5 and min(x2 - x1, y2 - y1) >= 40:
                 best.append((sure * np.sqrt((x2 - x1) * (y2 - y1)), n, frame[max(0, y1):y2, max(0, x1):x2].copy()))
         best = spread_looks(best, info["fps"])
-    answers, vectors = [], []
+    files, answers, vectors, crop_file = {"scan.json": json.dumps({**info, "frames": found})}, [], [], WORK / "crop.jpg"
     for _, n, crop in best:
         cv2.imwrite(str(crop_file), crop)
         first, israel = name_of(crop_file)
         answers.append([n, *first, *israel])
         vectors.append(np.asarray(bioclip([str(crop_file)])[0], np.float16))
     if answers:
-        np.savez(ANIMALS / f"{path.stem}.npz", x=np.array(vectors), answers=np.array(json.dumps(answers)))
-        cv2.imwrite(str(ANIMALS / f"{path.stem}.jpg"), fit_in(best[0][2], 200))
-    if gray and np.mean(gray) > 0.8 and keep and len(list(NIGHT.glob("*.jpg"))) < NIGHT_LIMIT:
-        cv2.imwrite(str(NIGHT / f"{path.stem}.jpg"), fit_in(keep[1], 1280), [cv2.IMWRITE_JPEG_QUALITY, 85])
-    target = SCANS / f"{path.stem}.json"
-    partial = target.with_suffix(".part")
-    partial.write_text(json.dumps({**info, "frames": found}))
-    partial.rename(target)
+        files["animals.npz"] = npz(x=np.array(vectors), answers=np.array(json.dumps(answers)))
+        files["animal.jpg"] = jpg(fit_in(best[0][2], 200))
+    if gray and np.mean(gray) > 0.8:
+        files["night.jpg"] = jpg(fit_in(keep, 1280), 85)
+    save(SCANS / f"{path.stem}.zip", packed(files))
 
 
 def spread_looks(best, fps):
@@ -171,102 +211,131 @@ def fit_in(image, longest):
 
 
 def photos():
-    from fetch_inaturalist import NON_COMMERCIAL, api, free_photo, read
-
-    def one_photo(row):
-        path = PHOTOS / f"{row['animal']}__{row['id']}.jpg"
-        if not path.exists():
-            try:
-                path.write_bytes(read(row["url"], tries=3))
-            except Exception as error:
-                print("לא ירדה:", row["id"], error, flush=True)
-
-    PHOTOS.mkdir(parents=True, exist_ok=True)
-    PHOTO_OUT.mkdir(parents=True, exist_ok=True)
-    with ThreadPoolExecutor(6) as pool:
-        for species, animal, limit, extra in MORE:
-            index = PHOTO_OUT / f"photos_{species.replace(' ', '_')}.json"
-            if index.exists():
-                rows = json.loads(index.read_text(encoding="utf-8"))
-            else:
-                taxon = next((t for t in api("taxa", q=species, per_page=30) if t["name"] == species), None)
-                if taxon is None:
-                    print("לא נמצא:", species, flush=True)
-                    continue
-                rows = []
-                for page in range(1, limit // 200 + 1):
-                    found = api("observations", taxon_id=taxon["id"], photo_license=",".join(sorted(NON_COMMERCIAL)), photos="true",
-                                per_page=200, page=page, order_by="votes", **extra)
-                    for o in found:
-                        photo = free_photo(o, NON_COMMERCIAL)
-                        if photo:
-                            rows.append({"animal": animal, "species": species, "id": o["id"], "observer": o["user"]["id"],
-                                         "url": photo["url"].replace("/square.", "/large."), "place": o.get("place_guess") or "",
-                                         "license": photo["license_code"], "attribution": photo["attribution"]})
-                    if len(found) < 200:
-                        break
-                index.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
-            list(pool.map(one_photo, rows))
-            print(species, len(rows), "תמונות", flush=True)
-    (PHOTO_OUT / "photos.done").touch()
-
-
-def features():
+    """256 תמונות בכל פעם: הורדה, גזירה, מספרים, שמירה. התמונות עצמן לא נשמרות, רק הקישור, הצלם והרישיון."""
+    from fetch_inaturalist import read
     from run_video import megadetector, without_blur
     from train_ena24 import bioclip
 
-    detect, crops, parts = without_blur(megadetector(0.5)), Path("data/more_crops"), PHOTO_OUT / "parts"
-    crops.mkdir(parents=True, exist_ok=True)
-    parts.mkdir(parents=True, exist_ok=True)
-    files, start_time = sorted(PHOTOS.glob("*.jpg")), time.time()
-    todo = [s for s in range(0, len(files), 256) if not (parts / f"{files[s].stem}.npz").exists()]
-    for k, start in enumerate(todo, 1):
-        found, names = [], []
-        for path in files[start:start + 256]:
-            frame = cv2.imread(str(path))
-            best = None if frame is None else max(detect(frame), key=lambda d: (d[2] - d[0]) * (d[3] - d[1]), default=None)
-            if best:
-                x1, y1, x2, y2 = map(int, best[:4])
-                crop = frame[max(0, y1):y2, max(0, x1):x2]
-                if min(crop.shape[:2], default=0) >= 30:
-                    cv2.imwrite(str(crops / path.name), crop)
-                    found.append(crops / path.name)
-                    names.append(name_of(found[-1])[1])
-        x = [bioclip([str(p) for p in found[i:i + 16]]) for i in range(0, len(found), 16)]
-        np.savez(parts / f"{files[start].stem}.npz", name=np.array([p.stem for p in found], dtype=str), ready=np.array([n[0] for n in names], dtype=str),
-                 sure=np.array([n[1] for n in names], np.float32),
-                 x=np.concatenate(x).astype(np.float16) if x else np.zeros((0, 768), np.float16))
-        left = (time.time() - start_time) / k * (len(todo) - k) / 60
-        print(f"{min(start + 256, len(files))} מתוך {len(files)} תמונות, נשארו בערך {left:.0f} דקות", flush=True)
-    data = [np.load(p) for p in sorted(parts.glob("*.npz"))]
-    np.savez(PHOTO_OUT / "photo_features.npz", **{key: np.concatenate([d[key] for d in data]) for key in ("name", "ready", "sure", "x")})
+    def download(row):
+        path = WORK / f"{row['animal']}__{row['id']}.jpg"
+        try:
+            path.write_bytes(read(row["url"], tries=3))
+            return path
+        except Exception as error:
+            print("לא ירדה:", row["id"], str(error)[:100], flush=True)
+
+    parts = PHOTO_OUT / "parts"
+    for folder in (WORK, parts):
+        folder.mkdir(parents=True, exist_ok=True)
+    todo, total = [], 0
+    for entry in MORE:
+        rows = listed(*entry)
+        total += len(rows)
+        print(entry[0], len(rows), "תמונות ברשימה", flush=True)
+        for start in range(0, len(rows), 256):
+            target = parts / f"{entry[0].replace(' ', '_')}_{start:05d}.npz"
+            if not target.exists():
+                todo.append((target, rows[start:start + 256]))
+    left_photos = sum(len(rows) for _, rows in todo)
+    print(f"{total - left_photos} תמונות כבר שמורות, נשארו {left_photos}", flush=True)
+    detect, begin = without_blur(megadetector(0.5)), time.time()
+    with ThreadPoolExecutor(6) as pool:
+        for k, (target, rows) in enumerate(todo, 1):
+            found, names = [], []
+            for path in filter(None, pool.map(download, rows)):
+                frame = cv2.imread(str(path))
+                path.unlink()
+                best = None if frame is None else max(detect(frame), key=lambda d: (d[2] - d[0]) * (d[3] - d[1]), default=None)
+                if best:
+                    x1, y1, x2, y2 = map(int, best[:4])
+                    crop = frame[max(0, y1):y2, max(0, x1):x2]
+                    if min(crop.shape[:2], default=0) >= 30:
+                        file = WORK / f"crop_{path.name}"
+                        cv2.imwrite(str(file), crop)
+                        found.append(file)
+                        names.append(name_of(file)[1])
+            x = [bioclip([str(p) for p in found[i:i + 16]]) for i in range(0, len(found), 16)]
+            save(target, npz(name=np.array([p.stem.removeprefix("crop_") for p in found], dtype=str),
+                             ready=np.array([n[0] for n in names], dtype=str), sure=np.array([n[1] for n in names], np.float32),
+                             x=np.concatenate(x).astype(np.float16) if x else np.zeros((0, 768), np.float16)))
+            for file in found:
+                file.unlink()
+            left = (time.time() - begin) / k * (len(todo) - k) / 60
+            print(f"תמונות: נשמרה קבוצה {k} מתוך {len(todo)}, נשארו בערך {left:.0f} דקות", flush=True)
+
+
+def listed(species, animal, limit, extra):
+    """רשימת התמונות של מין אחד. נשמרת, כדי שהרצה נוספת תמשיך עם אותה רשימה."""
+    from fetch_inaturalist import NON_COMMERCIAL, api, free_photo
+
+    index, rows = PHOTO_OUT / f"photos_{species.replace(' ', '_')}.json", []
+    if index.exists():
+        return json.loads(index.read_text(encoding="utf-8"))
+    taxon = next(t for t in api("taxa", q=species, per_page=30) if t["name"] == species)
+    for page in range(1, limit // 200 + 1):
+        found = api("observations", taxon_id=taxon["id"], photo_license=",".join(sorted(NON_COMMERCIAL)), photos="true",
+                    per_page=200, page=page, order_by="votes", **extra)
+        for o in found:
+            photo = free_photo(o, NON_COMMERCIAL)
+            if photo:
+                rows.append({"animal": animal, "species": species, "id": o["id"], "observer": o["user"]["id"],
+                             "url": photo["url"].replace("/square.", "/large."), "place": o.get("place_guess") or "",
+                             "license": photo["license_code"], "attribution": photo["attribution"]})
+        if len(found) < 200:
+            break
+    save(index, json.dumps(rows, ensure_ascii=False).encode())
+    return rows
 
 
 def night():
     import sparrow_engine as spe
     from run_video import ensure_model
 
-    files, result = sorted(NIGHT.glob("*.jpg")), {}
+    frames = {}
+    for file in sorted(SCANS.glob("*.zip")):
+        if len(frames) < NIGHT_LIMIT:
+            with zipfile.ZipFile(file) as z:
+                if "night.jpg" in z.namelist():
+                    frames[file.stem] = z.read("night.jpg")
+    target = STORE / "detectors.json"
+    result = json.loads(target.read_text()) if target.exists() else {}
     for model in DETECTORS:
+        if set(result.get(model, {}).get("found", {})) == set(frames):
+            print(model, "כבר נבדק", flush=True)
+            continue
         try:
             ensure_model(model)
             seconds, answers = 0.0, {}
-            for path in files:
-                frame = cv2.imread(str(path))
+            for name, data in frames.items():
+                frame = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
                 height, width = frame.shape[:2]
                 start = time.time()
                 found = spe.detect(frame, model=model, threshold=0.1, channel_order="bgr")[0].detections
                 seconds += time.time() - start
-                answers[path.stem] = [[*map(round, d.bbox.to_pixels(width, height)), round(float(d.confidence), 3)]
-                                      for d in found if d.label.lower() == "animal"]
-            result[model] = {"seconds": seconds / max(1, len(files)), "found": answers}
-            print(f"{model}: חיה ב-{sum(any(b[4] >= 0.2 for b in a) for a in answers.values())} מתוך {len(files)} תמונות לילה, "
-                  f"{seconds / max(1, len(files)):.3f} שניות לתמונה", flush=True)
+                answers[name] = [[*map(round, d.bbox.to_pixels(width, height)), round(float(d.confidence), 3)]
+                                 for d in found if d.label.lower() == "animal"]
         except Exception as error:  # מודל אחד שלא עובד לא עוצר את השאר
             print(model, "לא עבד:", str(error)[:300], flush=True)
-        (NIGHT / "detectors.json").write_text(json.dumps(result))
+            continue
+        result[model] = {"seconds": seconds / max(1, len(frames)), "found": answers}
+        save(target, json.dumps(result).encode())
+        print(f"{model}: חיה ב-{sum(any(b[4] >= 0.2 for b in a) for a in answers.values())} מתוך {len(frames)} תמונות לילה, "
+              f"{seconds / max(1, len(frames)):.3f} שניות לתמונה", flush=True)
+
+
+def pack():
+    """הכול לקובץ אחד. נבנה על המחשב של Colab, ורק אז מועתק."""
+    WORK.mkdir(parents=True, exist_ok=True)
+    local = WORK / "results_for_claude.zip"
+    files = [p for p in sorted(STORE.rglob("*")) if p.suffix in (".zip", ".npz", ".json") and p.name != local.name]
+    with zipfile.ZipFile(local, "w") as z:
+        for path in files:
+            z.write(path, path.relative_to(STORE).as_posix())
+    save(STORE / local.name, local.read_bytes())
+    print(f"{len(list(SCANS.glob('*.zip')))} סרטונים, {len(list((PHOTO_OUT / 'parts').glob('*.npz')))} קבוצות תמונות, "
+          f"{local.stat().st_size / 1e6:.0f} מגה", flush=True)
 
 
 if __name__ == "__main__":
     job = sys.argv[1]
-    videos(int(sys.argv[2])) if job == "videos" else {"photos": photos, "features": features, "night": night}[job]()
+    videos(int(sys.argv[2])) if job == "videos" else {"photos": photos, "night": night, "pack": pack}[job]()
