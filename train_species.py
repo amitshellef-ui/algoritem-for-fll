@@ -2,6 +2,7 @@
 
 python train_species.py crops    # גוזר את החיות מ-ENA24, NACTI, NESTLER ו-iNaturalist (רק מה שכבר ירד)
 python train_species.py embed    # הופך כל חיה למספרים בעזרת BioCLIP-2, ושומר את התשובה של Deepfaune
+python train_species.py photos תיקייה   # מוסיף את התמונות שהגיעו מ-colab_safari.ipynb (התיקייה photos מתוך ה-zip)
 python train_species.py train    # אימון ובדיקה: מצלמה או סרטון שהיו באימון לא מופיעים בבדיקה
 
 צבי, יעל וגמל מגיעים מ-iNaturalist (fetch_inaturalist.py). המודל מחובר למערכת בשביל צבי, גמל, צבוע, תן וזאב (OURS ב-run_video.py).
@@ -146,13 +147,34 @@ def embed():
         print(f"{start + len(part)} מתוך {len(waiting)}", flush=True)
 
 
+def photos(folder):
+    """התמונות של Colab כבר הפכו למספרים. חמור נחשב סוס, כמו ב-Deepfaune."""
+    FEATURES.mkdir(parents=True, exist_ok=True)
+    rows = [r for p in Path(folder).rglob("photos_*.json") for r in json.loads(p.read_text(encoding="utf-8"))]
+    people, count = {f"{r['animal']}__{r['id']}": r["observer"] for r in rows}, Counter()
+    for part in sorted(Path(folder).rglob("*.npz")):
+        data = np.load(part)
+        for name, vector, answer in zip(data["name"], data["x"], data["ready"]):
+            (animal, number), answer = str(name).split("__"), str(answer)
+            if answer in ("bird", "micromammal") and animal != "porcupine":
+                continue  # לרוב אלה גללים, עקבות או חיה אחרת
+            animal = "horse" if animal == "donkey" else animal
+            np.savez(FEATURES / f"{animal}__inaturalist__user{people[str(name)]}__{number}.npz", x=vector.astype(np.float32),
+                     deepfaune=DEEPFAUNE.get(answer, answer))
+            count[animal] += 1
+    print(dict(count))
+
+
 def train():
     from sklearn.linear_model import LogisticRegression  # pip install scikit-learn, רק לאימון
 
     from run_video import OURS
 
     files = sorted(FEATURES.glob("*.npz"))
-    data = [np.load(f) for f in files]
+    data = []
+    for file in files:
+        with np.load(file) as one:  # נסגר מיד: יש יותר קבצים ממה שמותר לפתוח ביחד
+            data.append({"x": one["x"], "deepfaune": one["deepfaune"]})
     x = np.stack([d["x"] for d in data])
     x = x / np.linalg.norm(x, axis=1, keepdims=True)
     names, sources, groups = zip(*[f.stem.split("__")[:3] for f in files])
@@ -194,4 +216,4 @@ def train():
 
 
 if __name__ == "__main__":
-    {"crops": crops, "embed": embed, "train": train}[sys.argv[1]]()
+    {"crops": crops, "embed": embed, "train": train, "photos": photos}[sys.argv[1]](*sys.argv[2:])
