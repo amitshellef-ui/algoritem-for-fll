@@ -229,7 +229,7 @@ def photos():
         folder.mkdir(parents=True, exist_ok=True)
     todo, total = [], 0
     for entry in MORE:
-        rows = listed(*entry)
+        rows = list({row["id"]: row for row in listed(*entry)}.values())  # iNaturalist מחזיר לפעמים אותה תצפית בשני דפים
         total += len(rows)
         print(entry[0], len(rows), "תמונות ברשימה", flush=True)
         for start in range(0, len(rows), 256):
@@ -244,7 +244,7 @@ def photos():
             found, names = [], []
             for path in filter(None, pool.map(download, rows)):
                 frame = cv2.imread(str(path))
-                path.unlink()
+                path.unlink(missing_ok=True)
                 best = None if frame is None else max(detect(frame), key=lambda d: (d[2] - d[0]) * (d[3] - d[1]), default=None)
                 if best:
                     x1, y1, x2, y2 = map(int, best[:4])
