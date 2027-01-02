@@ -1,7 +1,7 @@
 """אימון של הגלאי עצמו (MegaDetector), ל-Colab עם GPU: colab_detector.ipynb. הכול נשמר ב-FLL_STORE, ואפשר להריץ שוב ולהמשיך.
 
 python train_detector.py test        # בדיקה קצרה
-python train_detector.py photos      # תמונות של חיות מישראל, ותמונות של כבישים בלי חיות
+python train_detector.py photos      # תמונות של חיות מישראל, ותמונות של צמחים וכבישים בלי חיות
 python train_detector.py train       # האימון
 python train_detector.py check       # החדש מול הישן, על תמונות שלא היו באימון
 python train_detector.py pack        # הכול לקובץ אחד, detector_for_claude.zip
@@ -36,7 +36,7 @@ ANIMALS = [  # מין, השם אצלנו, כמה תצפיות לכל היותר,
     ("Canis aureus", "jackal", 4400, OLD_WORLD), ("Canis lupus", "wolf", 4200, OLD_WORLD), ("Camelus dromedarius", "camel", 3600, {}),
     ("Gazella gazella", "gazelle", 1200, {}), ("Gazella dorcas", "gazelle", 1000, {}), ("Hyaena hyaena", "hyena", 800, {}),
     ("Capra nubiana", "ibex", 800, {}), *MORE]
-PLANTS_APPROVED = False  # צילומי צמחים בלי חיות, מ-iNaturalist. עוד לא אושר. בלעדיהם הרקעים באים מסביב לחיות ומסרטוני כביש
+PLANTS_APPROVED = True  # צילומי צמחים בלי חיות, מ-iNaturalist. אושר על ידי המשתמש 2.1.2027
 PLANTS = [(name, "plant", 600, {}) for name in ("Quercus coccifera", "Ceratonia siliqua", "Pinus halepensis", "Olea europaea",
                                                 "Hyparrhenia hirta", "Arundo donax", "Sarcopoterium spinosum", "Opuntia ficus-indica")]
 ROADS = ("https://data.mendeley.com/public-files/datasets/zdgmdg7p25/files/27f999f6-8c95-4aa8-8955-1071808ff681/file_downloaded",  # HVSD, CC BY 4.0
@@ -234,7 +234,7 @@ class Photos:
                         self.animals.append(item)
 
     def piece(self, r, w, h):
-        """חלק בלי חיה: כביש, או הרקע של תמונה של חיה."""
+        """חלק בלי חיה: צמחים, כביש, או הרקע של תמונה של חיה."""
         for _ in range(12):
             pool = self.empty if self.empty and r.random() < (0.6 if PLANTS_APPROVED else 0.25) else self.animals
             data, *_, every = pool[r.integers(len(pool))]
