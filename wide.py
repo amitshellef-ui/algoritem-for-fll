@@ -72,6 +72,8 @@ def wide_detector(path, min_confidence=0.2, threads=0):
 
     def session(size):
         if size not in sessions:
+            while len(sessions) >= 3:  # בתמונות בכל מיני צורות, מודל לכל צורה ממלא את הזיכרון
+                sessions.pop(next(iter(sessions)))
             options = onnxruntime.SessionOptions()
             options.intra_op_num_threads = threads
             model = reshape(onnx.load(path), *size, min_confidence)
