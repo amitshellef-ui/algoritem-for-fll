@@ -2,6 +2,7 @@
 
 python scan_videos.py data/raw/nestler/Jackals out/scan/jackals            # הגלאי הרחב, כמו במערכת
 python scan_videos.py data/raw/nestler/Jackals out/scan/jackals --square   # הגלאי הקודם, 640 על 640
+python scan_videos.py data/raw/nestler/Jackals out/scan/new --detector out/new.onnx   # גלאי שאימנו (train_detector.py)
 """
 import json
 import sys
@@ -10,6 +11,7 @@ from pathlib import Path
 import cv2
 
 from run_video import megadetector
+from wide import wide_detector
 
 
 def scan(video, detect, fps=10):
@@ -27,7 +29,10 @@ def scan(video, detect, fps=10):
 if __name__ == "__main__":
     source, target = map(Path, sys.argv[1:3])
     target.mkdir(parents=True, exist_ok=True)
-    detect = megadetector(0.1, wide="--square" not in sys.argv)
+    if "--detector" in sys.argv:
+        detect = wide_detector(sys.argv[sys.argv.index("--detector") + 1], 0.1)
+    else:
+        detect = megadetector(0.1, wide="--square" not in sys.argv)
     for video in sorted(p for p in source.rglob("*") if p.suffix.lower() in (".mov", ".mp4", ".avi")):
         result = target / f"{video.stem}.json"
         if not result.exists():
